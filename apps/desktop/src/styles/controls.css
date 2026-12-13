@@ -117,6 +117,37 @@
   color: var(--text);
 }
 
+/* Page-level choices sit beside headings and the text-only date navigator,
+   so they drop the track and the raised thumb: the selected option is a flat
+   tinted chip and the others are plain labels. Choices inside a block keep
+   the track. */
+.app-shell .content :is(
+  .seg.day-week-toggle,
+  .lb7 .seg,
+  .classification-range-controls .settings-mode-switch
+) {
+  gap: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.app-shell .content :is(
+  .seg.day-week-toggle,
+  .lb7 .seg,
+  .classification-range-controls .settings-mode-switch
+) > :is(button.on, .settings-mode-option.is-active) {
+  background: var(--control-track);
+  box-shadow: none;
+}
+
+.app-shell .content :is(
+  .seg.day-week-toggle,
+  .lb7 .seg,
+  .classification-range-controls .settings-mode-switch
+) > :is(button:not(.on), .settings-mode-option:not(.is-active)):hover {
+  background: color-mix(in srgb, var(--text) 3.5%, transparent);
+}
+
 /* Nested surfaces: one outline per block. */
 .app-shell {
   --stacked-column-plot-border: transparent;
