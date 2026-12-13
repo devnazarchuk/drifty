@@ -5820,7 +5820,7 @@
   bottom: 16px;
 }
 
-/* ---- Gradient scenes (?briefScene=dusk | recall | bloom | silk | stack2, dev review 2026-12-11) ----
+/* ---- Gradient scenes (?briefScene=dusk | recall | stack2 | ring | notify, dev review 2026-12-11) ----
    Liquid glass: a thin bright edge, strong blur and saturation so the light behind shows through tinted. */
 .mbv {
   position: absolute;
@@ -5898,7 +5898,7 @@
 }
 
 .mbv[data-later] .mbv-link path { stroke-dashoffset: 0; animation: none; }
-.mbv[data-later] :is(.mbv-glass, .mbv-past li, .mbv-step) { animation: none !important; }
+.mbv[data-later] .mbv-glass { animation: none !important; }
 
 /* dusk: yesterday on the dusk side, today on the dawn side. */
 .mbv-yesterday {
@@ -6002,77 +6002,6 @@
   bottom: 0;
 }
 
-/* bloom: yesterday drifts up and fades; today rises out of the bloom. */
-.mbv-past {
-  position: absolute;
-  top: 40px;
-  left: 0;
-  right: 0;
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.mbv-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 14px 7px 8px;
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-}
-
-.mbv-past .mbv-chip {
-  opacity: 0.88;
-  animation: mbv-drift 1.4s cubic-bezier(.22, 1, .36, 1) backwards;
-}
-
-.mbv-past .mbv-chip:nth-child(3) {
-  opacity: 0.72;
-  animation-delay: 200ms;
-}
-
-@keyframes mbv-drift {
-  from { opacity: 1; transform: translateY(70px); }
-}
-
-.mbv-today--bloom {
-  top: 200px;
-  left: 90px;
-  width: 300px;
-  padding: 20px 22px 22px;
-  animation: mbq-rise 1.1s cubic-bezier(.22, 1, .36, 1) 1.2s backwards;
-}
-
-.mbv-today--bloom .mbq-row strong {
-  font-size: var(--text-xl);
-}
-
-/* silk: yesterday's steps climb the fold of light to today's card. */
-.mbv-step[data-step="0"] { top: 344px; left: 30px; animation: mbp-in 700ms cubic-bezier(.22, 1, .36, 1) 200ms backwards; }
-.mbv-step[data-step="1"] { top: 270px; left: 110px; animation: mbp-in 700ms cubic-bezier(.22, 1, .36, 1) 600ms backwards; }
-
-.mbv-link--silk path {
-  stroke-dasharray: 0.012 0.02;
-  stroke-dashoffset: 0;
-  opacity: 0;
-  animation: mbh-show 600ms ease 1s forwards;
-}
-
-.mbv--silk[data-later] .mbv-link--silk path { opacity: 1; }
-
-.mbv-today--silk {
-  top: 96px;
-  left: 196px;
-  width: 260px;
-  animation: mbq-rise 900ms cubic-bezier(.22, 1, .36, 1) 1.5s backwards;
-}
-
 /* stack2: yesterday's page behind, today's in front. */
 .mbv-back {
   top: 92px;
@@ -6107,13 +6036,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mbv-glass, .mbv-past .mbv-chip, .mbv-step, .mbv-tile { animation: none !important; }
+  .mbv-glass, .mbv-tile { animation: none !important; }
   .mbv-link path { stroke-dashoffset: 0; opacity: 1; animation: none; }
 }
 
-.mbv-step { position: absolute; }
-
-.mbv-past .mbv-date { margin-bottom: 2px; }
 
 /* ring: one piece of work as a ring; yesterday's arcs closed, today's lighting up. */
 .mbv-ring {
@@ -6348,4 +6274,21 @@
 @media (prefers-reduced-motion: reduce) {
   .mbv-ring__arc { stroke-dashoffset: 0 !important; animation: none !important; }
   .mbv-ring__check, .mbv-clock, .mbv-peek, .mbv-note { animation: none !important; }
+}
+
+/* On the textured stages the clock sits on the dark top of the sky in both themes. */
+.mbv--notify .mbv-clock {
+  color: color-mix(in srgb, white 94%, transparent);
+  text-shadow: 0 2px 18px rgba(10, 16, 40, 0.28);
+}
+
+/* Glass needs the stage behind it: once the page has slid in, let go of the held opacity animation,
+   which would otherwise cut the glass off from the picture behind it. */
+.mbg[data-direction] .mbg-visual[data-photo] .mbg-page--visual {
+  animation-fill-mode: backwards;
+}
+
+/* dusk sits on the night half of its sky in light mode too: a denser pane keeps its words readable. */
+:root:not([data-theme="dark"]) .mbv--dusk .mbv-glass {
+  background: color-mix(in srgb, white 60%, transparent);
 }

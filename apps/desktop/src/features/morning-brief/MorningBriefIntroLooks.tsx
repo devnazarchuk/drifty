@@ -8,16 +8,16 @@ import claudeIcon from "../../assets/agent-tools/claude-ai-icon.svg";
 import meadowGreen from "../../assets/morning-brief/meadow-green.webp";
 import meadowDawn from "../../assets/morning-brief/meadow-dawn.webp";
 import meadowDark from "../../assets/morning-brief/meadow-dark.webp";
-import gradDusk from "../../assets/morning-brief/grad-dusk.webp";
-import gradDuskDark from "../../assets/morning-brief/grad-dusk-dark.webp";
-import gradAurora from "../../assets/morning-brief/grad-aurora.webp";
-import gradAuroraDark from "../../assets/morning-brief/grad-aurora-dark.webp";
-import gradSilk from "../../assets/morning-brief/grad-silk.webp";
-import gradSilkDark from "../../assets/morning-brief/grad-silk-dark.webp";
-import gradVerdant from "../../assets/morning-brief/grad-verdant.webp";
-import gradVerdantDark from "../../assets/morning-brief/grad-verdant-dark.webp";
-import gradBloom from "../../assets/morning-brief/grad-bloom.webp";
-import gradBloomDark from "../../assets/morning-brief/grad-bloom-dark.webp";
+// Textured gradients: palettes and textures from the 20-card pack used for drifty.so (unofficial reconstructions).
+import texIndigo from "../../assets/morning-brief/tex-indigo.svg";
+import texFuji from "../../assets/morning-brief/tex-fuji.svg";
+import texHarbor from "../../assets/morning-brief/tex-harbor.svg";
+import texPersimmon from "../../assets/morning-brief/tex-persimmon.svg";
+import texLantern from "../../assets/morning-brief/tex-lantern.svg";
+import texTottori from "../../assets/morning-brief/tex-tottori.svg";
+import texSage from "../../assets/morning-brief/tex-sage.svg";
+import texMoss from "../../assets/morning-brief/tex-moss.svg";
+import texKelp from "../../assets/morning-brief/tex-kelp.svg";
 import { useLocalization } from "../localization/LocalizationContext";
 import { GuidePhrases } from "../onboarding/guideLineBreaks";
 import { previewAppIcons, previewBriefDay } from "./briefFixture";
@@ -483,7 +483,7 @@ function GuideIntro({ look, on, available, route, providerName, icons, onEnable,
           ) : null}
         </div>
       </div>
-      <div className="post-onboarding-sidebar-guide__visual mbg-visual" data-stage={stage || look === "guideReal" || undefined} data-tone={big && !scene ? look : undefined} data-scene={scene ?? undefined} data-photo={photo ? true : undefined} style={photo ? { backgroundImage: "url(" + photo + ")" } : undefined}>
+      <div className="post-onboarding-sidebar-guide__visual mbg-visual" data-stage={stage || look === "guideReal" || undefined} data-tone={big && !scene ? look : undefined} data-scene={scene ?? undefined} data-photo={photo ? true : undefined} style={photo ? { backgroundImage: 'url("' + photo + '")' } : undefined}>
         <div className="mbg-page mbg-page--visual" key={step}>
           {scene ? <SceneVisual scene={scene} step={step} route={route} providerName={providerName} />
             : !big
@@ -807,20 +807,18 @@ function TripVisual({ style, route, providerName }: { readonly style: TripStyle;
    finished work pinned on it; orbit: the sources in one even arc joining at today's card; sheet: the
    briefing as one sheet of paper with the cat beside it. Both cards keep the same composition; the second
    adds who made it and what is never sent. */
-export const INTRO_SCENES = ["stack", "ribbon", "orbit", "sheet", "ribbon2", "sheet2", "ribbon3", "sheet3", "dawn", "yarn", "nap", "dawn2", "yarn2", "window", "photoCard", "photoRibbon", "photoDawn", "photoGlass", "pair", "flip", "steps", "carry", "notebook", "columns", "resume", "sticky", "cursor", "week", "strip", "dusk", "recall", "bloom", "silk", "stack2", "ring", "notify"] as const;
+export const INTRO_SCENES = ["stack", "ribbon", "orbit", "sheet", "ribbon2", "sheet2", "ribbon3", "sheet3", "dawn", "yarn", "nap", "dawn2", "yarn2", "window", "photoCard", "photoRibbon", "photoDawn", "photoGlass", "pair", "flip", "steps", "carry", "notebook", "columns", "resume", "sticky", "cursor", "week", "strip", "dusk", "recall", "stack2", "ring", "notify"] as const;
 /** Scenes felt rather than read: no words on the stage, and one short line beside it. */
-const MOOD_SCENES: readonly IntroScene[] = ["dawn", "yarn", "nap", "dawn2", "yarn2", "window", "photoCard", "photoRibbon", "photoDawn", "photoGlass", "pair", "flip", "steps", "carry", "notebook", "columns", "resume", "sticky", "cursor", "week", "strip", "dusk", "recall", "bloom", "silk", "stack2", "ring", "notify"];
+const MOOD_SCENES: readonly IntroScene[] = ["dawn", "yarn", "nap", "dawn2", "yarn2", "window", "photoCard", "photoRibbon", "photoDawn", "photoGlass", "pair", "flip", "steps", "carry", "notebook", "columns", "resume", "sticky", "cursor", "week", "strip", "dusk", "recall", "stack2", "ring", "notify"];
 /** Dayflow's grammar in Drifty's things: a soft photograph, one piece of the product on it, the cat on one card only. */
-const PHOTO_SCENES: readonly IntroScene[] = ["photoCard", "photoRibbon", "photoDawn", "photoGlass", "pair", "flip", "steps", "carry", "notebook", "columns", "resume", "sticky", "cursor", "week", "strip", "dusk", "recall", "bloom", "silk", "stack2", "ring", "notify"];
-/** Each gradient scene keeps its own light (owner review 2026-12-11: not one background for every option). */
+const PHOTO_SCENES: readonly IntroScene[] = ["photoCard", "photoRibbon", "photoDawn", "photoGlass", "pair", "flip", "steps", "carry", "notebook", "columns", "resume", "sticky", "cursor", "week", "strip", "dusk", "recall", "stack2", "ring", "notify"];
+/** Each scene keeps its own textured gradient, light and dark (owner review 2026-12-13: the drifty.so pack, not generated light). */
 const GRADIENTS: Partial<Record<IntroScene, readonly [string, string]>> = {
-  dusk: [gradDusk, gradDuskDark],
-  recall: [gradAurora, gradAuroraDark],
-  bloom: [gradBloom, gradBloomDark],
-  silk: [gradSilk, gradSilkDark],
-  stack2: [gradVerdant, gradVerdantDark],
-  ring: [gradSilk, gradSilkDark],
-  notify: [gradBloom, gradBloomDark],
+  dusk: [texIndigo, texIndigo],
+  recall: [texFuji, texHarbor],
+  stack2: [texMoss, texKelp],
+  ring: [texPersimmon, texLantern],
+  notify: [texTottori, texSage],
 };
 function photoFor(scene: IntroScene | null, dark: boolean): string | null {
   if (!scene || !PHOTO_SCENES.includes(scene)) return null;
@@ -1671,9 +1669,8 @@ function PlainScene({ scene, step, route, providerName }: { readonly scene: Plai
 /* ---- Gradient scenes (owner review 2026-12-11: reuse the feeling gradient, liquid glass over colour) ----
    Every option has its own light and its own composition. dusk: yesterday on the dusk side, today on the
    dawn side, one line between; recall: one glass window greeting the morning, yesterday and today as two
-   tiles; bloom: yesterday's steps drift up and fade, today's card rises out of the bloom; silk: yesterday's
-   two steps climb a fold of light to today's card; stack2: yesterday's page behind, today's in front. */
-const GRAD_SCENES = ["dusk", "recall", "bloom", "silk", "stack2", "ring", "notify"] as const;
+   tiles; ring: one piece of work as a ring; notify: a morning screen with one note;    two steps climb a fold of light to today's card; stack2: yesterday's page behind, today's in front. */
+const GRAD_SCENES = ["dusk", "recall", "stack2", "ring", "notify"] as const;
 type GradSceneName = (typeof GRAD_SCENES)[number];
 
 function GradScene({ scene, step, route, providerName }: { readonly scene: GradSceneName; readonly step: 0 | 1; readonly route: IntroRoute; readonly providerName: string }) {
@@ -1727,22 +1724,6 @@ function GradScene({ scene, step, route, providerName }: { readonly scene: GradS
         </div>
       </div>
     );
-  }
-  if (scene === "bloom") {
-    return frame(<>
-      <ul className="mbv-past">
-        <li className="mbv-date">{yesterday}</li>
-        {w.stepsDone.map((label) => <li key={label} className="mbv-glass mbv-chip"><span className="mbq-check">{CHECK}</span>{label}</li>)}
-      </ul>
-      <div className="mbv-glass mbv-today mbv-today--bloom"><span className="mbv-date" data-today>{today}</span>{first}{maker}</div>
-    </>);
-  }
-  if (scene === "silk") {
-    return frame(<>
-      <svg className="mbv-link mbv-link--silk" viewBox="0 0 480 440"><path pathLength={1} d="M96 350 C 108 318 136 300 156 288 C 184 270 214 236 244 196" /></svg>
-      {w.stepsDone.map((label, index) => <div key={label} className="mbv-glass mbv-chip mbv-step" data-step={index}><span className="mbq-check">{CHECK}</span>{label}</div>)}
-      <div className="mbv-glass mbv-today mbv-today--silk"><span className="mbv-date" data-today>{today}</span>{first}{maker}</div>
-    </>);
   }
   if (scene === "ring") {
     // One piece of work as a ring: yesterday's two arcs closed, today's arc lighting up, the last one still ahead.
