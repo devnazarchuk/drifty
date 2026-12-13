@@ -37,6 +37,9 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 WINDOWS_SESSION_LOCKED = "Windows session is locked."
+LINUX_SESSION_LOCKED = "Linux session is locked."
+# The daemon turns a locked session into a capture boundary on every platform.
+SESSION_LOCKED_MESSAGES = frozenset({WINDOWS_SESSION_LOCKED, LINUX_SESSION_LOCKED})
 
 FrontmostCaptureSource = Literal[
     # macOS mechanisms

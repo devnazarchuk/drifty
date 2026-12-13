@@ -12,15 +12,18 @@ if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
 from app.tracker import linux_workspace, platform_workspace
+from app.tracker.capture_contract import LINUX_SESSION_LOCKED
 from app.tracker.linux_workspace import (
     LinuxWindow,
     browser_display_name,
     build_snapshot,
     parse_hyprland_activewindow,
+    parse_locked_hint,
     parse_wm_class,
     parse_x11_text,
     process_name,
     read_hyprland_window,
+    read_session_locked,
     read_x11_window,
     select_backend,
 )
@@ -219,6 +222,51 @@ class BrowserNameTests(unittest.TestCase):
     def test_leaves_other_apps_alone(self) -> None:
         self.assertIsNone(browser_display_name("org.gnome.Nautilus"))
         self.assertIsNone(browser_display_name(None))
+
+
+class SessionLockTests(unittest.TestCase):
+    def test_reads_the_tristate_hint(self) -> None:
+        for raw, expected in (
+            ("yes\n", True), ("true", True), ("1", True),
+            ("no\n", False), ("false", False), ("0", False),
+            ("", None), ("maybe", None), (None, None),
+        ):
+            self.assertEqual(parse_locked_hint(raw), expected, raw)
+
+    @staticmethod
+    def _run(stdout: str = "", returncode: int = 0):
+        def run(*args, **kwargs):
+            return subprocess.CompletedProcess(args=args[0], returncode=returncode, stdout=stdout, stderr="")
+
+        return run
+
+    def test_asks_logind_for_the_session_hint(self) -> None:
+        self.assertTrue(read_session_locked(self._run("yes\n"), {"XDG_SESSION_ID": "2"}))
+        self.assertFalse(read_session_locked(self._run("no\n"), {"XDG_SESSION_ID": "2"}))
+
+    def test_without_a_session_id_nothing_is_probed(self) -> None:
+        def run(*args, **kwargs):
+            raise AssertionError("must not run loginctl")
+
+        self.assertIsNone(read_session_locked(run, {}))
+
+    def test_a_failed_probe_is_unknown_not_unlocked(self) -> None:
+        self.assertIsNone(read_session_locked(self._run(returncode=1), {"XDG_SESSION_ID": "2"}))
+
+        def missing(*args, **kwargs):
+            raise FileNotFoundError("loginctl")
+
+        self.assertIsNone(read_session_locked(missing, {"XDG_SESSION_ID": "2"}))
+
+    def test_a_locked_session_is_a_capture_boundary(self) -> None:
+        with (
+            patch.object(linux_workspace, "read_session_locked", return_value=True),
+            patch.object(linux_workspace, "read_hyprland_window") as hyprland,
+        ):
+            snapshot = linux_workspace.current_snapshot()
+        hyprland.assert_not_called()
+        self.assertEqual(snapshot.app_name, "Unavailable")
+        self.assertEqual(snapshot.frontmost_capture_error, LINUX_SESSION_LOCKED)
 
 
 class PlatformDispatchTests(unittest.TestCase):

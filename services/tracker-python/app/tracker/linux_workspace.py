@@ -24,9 +24,10 @@ from dataclasses import dataclass
 from typing import Callable, Literal, Mapping
 
 from app.text_safety import replace_lone_surrogates
-from app.tracker.capture_contract import Snapshot, utc_now_iso
+from app.tracker.capture_contract import LINUX_SESSION_LOCKED, Snapshot, utc_now_iso
 
 HYPRCTL_TIMEOUT_SECONDS = 1.0
+LOCK_PROBE_TIMEOUT_SECONDS = 1.0
 _X11_MAX_PROPERTY_WORDS = 1024
 
 CaptureSource = Literal["hyprland", "x11-ewmh"]
@@ -308,6 +309,46 @@ def build_snapshot(
     )
 
 
+def parse_locked_hint(value: str | None) -> bool | None:
+    """logind's LockedHint as a tri-state: locked, unlocked, or unknown."""
+    text = (value or "").strip().lower()
+    if text in ("yes", "true", "1"):
+        return True
+    if text in ("no", "false", "0"):
+        return False
+    return None
+
+
+def read_session_locked(
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    env: Mapping[str, str] | None = None,
+) -> bool | None:
+    """Whether logind reports this session locked; None when it cannot tell.
+
+    Unknown stays None rather than False so callers can tell "unlocked" from
+    "no answer", even though both currently allow capture.
+    """
+    values = os.environ if env is None else env
+    session_id = values.get("XDG_SESSION_ID")
+    if not session_id:
+        return None
+    try:
+        result = run(
+            ["loginctl", "show-session", session_id, "--property=LockedHint", "--value"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=LOCK_PROBE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return parse_locked_hint(result.stdout)
+
+
 def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     """The foreground snapshot for this Linux session.
 
@@ -316,6 +357,8 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     """
     del include_system_transient
     observed_at = utc_now_iso()
+    if read_session_locked():
+        return build_snapshot(None, observed_at, LINUX_SESSION_LOCKED)
     backend = select_backend()
     if backend == "hyprland":
         window, error = read_hyprland_window()
