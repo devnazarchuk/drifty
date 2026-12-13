@@ -896,7 +896,6 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
   const [awaitingFirstCurrentSnapshot, setAwaitingFirstCurrentSnapshot] = useState(true);
   const [segments, setSegments] = useState<ActivitySegment[]>([]);
   const [segmentsLoadedDay, setSegmentsLoadedDay] = useState<string | null>(null);
-  const [dayScrollPositionRequest, setDayScrollPositionRequest] = useState(0);
   const [historySegments, setHistorySegments] = useState<ActivitySegment[]>([]);
   const [historySegmentsLoadedRange, setHistorySegmentsLoadedRange] = useState<DashboardHistoryRange | null>(null);
   // Whether History's first page has answered (with records or an error), so
@@ -11847,11 +11846,11 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
       todayActionLabel={localization.effectiveLanguage !== "en"
         ? localization.t(dashPeriod === "Today" ? "dashboard.today.goToday" : "dashboard.week.goCurrent")
         : undefined}
-      isTodayDisabled={isCurrentDashboardPeriod && !(yourDayRowsEnabled && dashPeriod === "Today")}
+      isTodayDisabled={isCurrentDashboardPeriod}
       isNextDisabled={!canShiftDashboardForward}
       onPrevious={() => shiftDashboardPeriod(-1)}
       onNext={() => shiftDashboardPeriod(1)}
-      onToday={() => { setDayScrollPositionRequest(request => request + 1); selectDay(todayDay); }}
+      onToday={() => selectDay(todayDay)}
       previousLabel={dashPeriod === "Today" ? localization.t("dashboard.today.previousDay") : localization.t("dashboard.week.previous")}
       nextLabel={dashPeriod === "Today" ? localization.t("dashboard.today.nextDay") : localization.t("dashboard.week.next")}
       picker={dashPeriod === "Today" || dashPeriod === "Week" ? {
@@ -12825,7 +12824,6 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
             historySegments={historySegments}
             initialDataLoading={dashboardInitialDataLoading || (dashboardPresentationPending && !dayPresentation.holding)}
             dayNavigationState={hoursDownDayPending ? error ? "error" : "loading" : undefined}
-            dayScrollPositionRequest={dayScrollPositionRequest}
             startOfDayMinutes={startOfDayMinutes}
             statusRunning={status?.running === true}
             recordingHealth={chromeRecordingHealth}

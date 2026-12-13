@@ -2406,13 +2406,16 @@ describe("WeekDashboard block work names", () => {
         })}
       </ActivityLabelsContext.Provider>;
     }
-    const { unmount } = render(<HistoryReveal />);
+    const { container, unmount } = render(<HistoryReveal />);
 
+    expect(container.querySelector<HTMLElement>(".week-v2-calendar__scroller")?.style.paddingBlock).toBe("24px");
+    expect(container.querySelector(".week-v2-calendar__history-label")?.textContent).toBe("One minute record");
     expect(screen.getByRole("dialog", { name: "One minute record" })).toBeTruthy();
     const trigger = screen.getByRole("button", { name: /One minute record.*Open activity details/ });
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(container.querySelector(".week-v2-calendar__history-label")).toBeNull();
     expect(document.querySelectorAll(".week-v2-calendar__event")).toHaveLength(1);
     fireEvent.click(trigger);
     expect(screen.getByRole("dialog", { name: "One minute record" })).toBeTruthy();

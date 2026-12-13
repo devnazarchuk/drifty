@@ -43,7 +43,7 @@ export type YourDayLaneSource = {
   readonly colorMode: FlowColorMode;
   readonly projectBySegmentId: ReadonlyMap<string, string | null>;
   readonly projectLegend?: readonly ProjectLegendEntry[];
-  readonly revealSegmentId?: string | null;
+  readonly historySegmentId?: string;
 };
 
 type YourDayCardLaneProps = YourDayLaneSource & {
@@ -80,13 +80,13 @@ const SCREEN_LOCKED: Record<DisplayLanguage, string> = {
   de: "Bildschirm gesperrt",
 };
 
-function useLaneItems({ day, segments, classificationOptions, startOfDayMinutes, colorMode, projectBySegmentId, projectLegend, revealSegmentId = null }: YourDayLaneSource): LaneItem[] {
+function useLaneItems({ day, segments, classificationOptions, startOfDayMinutes, colorMode, projectBySegmentId, projectLegend, historySegmentId }: YourDayLaneSource): LaneItem[] {
   const { effectiveLanguage, t } = useLocalization();
   const productivityLevels = useProductivityLevels();
   const activityLabels = useActivityLabels();
   const events = useMemo(
-    () => buildYourDayLaneEvents({ day, segments, classificationOptions, startOfDayMinutes, activityLabels, revealSegmentId }),
-    [activityLabels, classificationOptions, day, revealSegmentId, segments, startOfDayMinutes],
+    () => buildYourDayLaneEvents({ day, segments, classificationOptions, startOfDayMinutes, activityLabels, revealSegmentId: historySegmentId }),
+    [activityLabels, classificationOptions, day, historySegmentId, segments, startOfDayMinutes],
   );
   // Merged blocks still called by one card's name wait for a name of their own.
   useEffect(() => {
@@ -246,6 +246,7 @@ export function YourDayCardLane({ appIcons, onOpenMinute, highlightedGroup = nul
     height: laneHeight,
     startOfDayMinutes,
     phoneCellsByMinute,
+    historySegmentId: source.historySegmentId,
     naming: { chip: t("dashboard.today.laneNaming"), note: t("dashboard.today.laneNamingNote") },
   };
 

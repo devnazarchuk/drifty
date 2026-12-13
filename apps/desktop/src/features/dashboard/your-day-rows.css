@@ -233,6 +233,10 @@
   min-height: calc(var(--flow-scroll-hour-height) * 24);
 }
 
+.your-day-rows .flow-chart-grid--hours-down[data-history-fit] {
+  grid-auto-rows: minmax(0, 1fr);
+}
+
 .flow-chart-scroll-area .flow-chart-row--hour:first-child .flow-chart-row-label {
   transform: none;
 }

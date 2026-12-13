@@ -2993,6 +2993,44 @@
     0 8px 18px color-mix(in srgb, var(--text) 14%, transparent);
 }
 
+/* A linked compact block can keep its true duration while the name sits beside its outline. */
+.week-v2-calendar__event[data-history-label] {
+  overflow: visible;
+}
+
+.week-v2-calendar__event[data-history-label] .week-v2-calendar__event-open {
+  overflow: hidden;
+}
+
+.week-v2-calendar__history-label {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 0;
+  max-width: 11rem;
+  overflow: hidden;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--week-calendar-event-radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.2;
+  pointer-events: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.week-v2-calendar__history-label[data-align="end"] {
+  right: 0;
+  left: auto;
+}
+
+.week-v2-calendar__history-label[data-below] {
+  top: calc(100% + 5px);
+  bottom: auto;
+}
+
 .week-v2-calendar__event--short .week-v2-calendar__event-open {
   --week-event-inset-x: 6px;
   align-items: flex-start;

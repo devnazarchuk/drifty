@@ -24,7 +24,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 type Naming = { readonly openWindows?: readonly { readonly startMs: number; readonly endMs: number }[]; readonly namesExpected?: boolean };
 
-function setup(ranges: [string, string, string][], stored = true, activityRanges: [string, string][] = [["09:00", "11:00"]], naming: Naming = {}, phoneCellsByMinute?: ReturnType<typeof buildPhoneFlowCells>) {
+function setup(ranges: [string, string, string][], stored = true, activityRanges: [string, string][] = [["09:00", "11:00"]], naming: Naming = {}, phoneCellsByMinute?: ReturnType<typeof buildPhoneFlowCells>, historySegmentId?: string) {
   // One continuous app record spans multiple named tasks. The legacy calendar
   // alone cannot reproduce those task boundaries.
   const segments: ActivitySegment[] = activityRanges.map(([start, end], i) => ({ id: `record-${i}`, startedAt: at(start), endedAt: at(end), durationSeconds: (Date.parse(at(end)) - Date.parse(at(start))) / 1000, appName: "Code", platform: "macos", source: "nsworkspace" }));
@@ -39,7 +39,7 @@ function setup(ranges: [string, string, string][], stored = true, activityRanges
   const week = arrangeWeekCardBlocks(weekCalendarEvents, index, { startOfDayMinutes: 0 }).eventsByDay.get(day)!;
   const onOpenMinute = vi.fn();
   const result = render(<LocalizationTestProvider language="en"><ActivityLabelsContext.Provider value={{ index, weekCalendarEvents, editingEnabled: false, saveUserLabel: vi.fn(), resetUserLabel: vi.fn(), ...naming }}>
-    <YourDayCardLane day={day} segments={segments} classificationOptions={{ fallbackCandidates: [], includeAiClassifications: true }} startOfDayMinutes={0} colorMode="category" projectBySegmentId={new Map()} appIcons={{}} onOpenMinute={onOpenMinute} phoneCellsByMinute={phoneCellsByMinute} />
+    <YourDayCardLane day={day} segments={segments} classificationOptions={{ fallbackCandidates: [], includeAiClassifications: true }} startOfDayMinutes={0} colorMode="category" projectBySegmentId={new Map()} appIcons={{}} onOpenMinute={onOpenMinute} phoneCellsByMinute={phoneCellsByMinute} historySegmentId={historySegmentId} />
   </ActivityLabelsContext.Provider></LocalizationTestProvider>);
   return { ...result, week, onOpenMinute };
 }
@@ -68,6 +68,24 @@ describe("Your Day uses the Week task ranges", () => {
     expect(cards[1].getAttribute("aria-label")).toContain("Quick check");
     expect(cards[2].getAttribute("aria-label")).toContain("Short switch");
   });
+  it("keeps a readable line for a short linked record at the end of the day", () => {
+    const { container } = setup([], false, [["23:44", "23:59"]], {}, undefined, "record-0");
+    const card = container.querySelector<HTMLElement>("[data-history-record]")!;
+    expect(card.querySelector(".your-day-name")?.textContent).toBe("Code");
+    expect(card.classList.contains("your-day-proportional-card--thin")).toBe(false);
+    expect(card.style.top).toBe("584px");
+    expect(card.style.height).toBe("16px");
+  });
+
+  it("marks just the first card containing a linked record shared by multiple cards", () => {
+    const { container } = setup([
+      ["Review checkout", "09:00", "09:50"], ["Review figures", "09:50", "10:40"],
+    ], true, [["09:00", "11:00"]], {}, undefined, "record-0");
+    const cards = container.querySelectorAll("[data-history-record]");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].querySelector(".your-day-name")?.textContent).toBe("Review checkout");
+  });
+
   it("draws back-to-back pieces too short to show as one card over their time", () => {
     const { container, onOpenMinute } = setup([["Review checkout", "09:00", "09:50"], ["Quick check", "09:50", "10:20"], ["Short switch", "10:20", "10:35"]]);
     const runs = [...container.querySelectorAll<HTMLElement>(".your-day-run-card")];

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { CALENDAR_HISTORY_EDGE_PX } from "../dashboard/calendarHistoryReveal";
 
 export type FlowChartScrollScale = {
   readonly zoomPercent: number;
@@ -7,21 +8,20 @@ export type FlowChartScrollScale = {
   readonly initialMinute: number | null;
   /**
    * Today's logical minute. Opening today still starts at the first activity but keeps this in
-   * view when the day runs past the screen; an explicit Now goes to it.
+   * view when the day runs past the screen.
    */
   readonly nowMinute?: number | null;
   /** Optional review anchor, preserving the viewed hour across scale changes. */
   readonly initialScrollMinute?: number | null;
   /** Persist only reader-driven changes, not clamping during zoom. */
   readonly onReadMinuteChange?: (minute: number) => void;
-  /** An explicit Now action, distinct from revisiting today's reading position. */
-  readonly positionRequest?: number;
 };
 
 /** One scroll owner for the time rail, cells and time-aligned card overlay. */
-export function FlowChartScrollArea({ scale, label, children }: {
+export function FlowChartScrollArea({ scale, label, historyLinked = false, children }: {
   readonly scale: FlowChartScrollScale;
   readonly label: string;
+  readonly historyLinked?: boolean;
   readonly children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -30,9 +30,8 @@ export function FlowChartScrollArea({ scale, label, children }: {
   const previousHourHeight = useRef(0);
   const viewedMinute = useRef<number | null>(null);
   const expectedScrollTop = useRef<number | null>(null);
-  const positionedRequest = useRef(scale.positionRequest ?? 0);
-  const onReadMinuteChange = useRef(scale.onReadMinuteChange);
-  onReadMinuteChange.current = scale.onReadMinuteChange;
+  const historyInset = historyLinked ? CALENDAR_HISTORY_EDGE_PX : 0;
+  const previousInset = useRef(0);
   const hourHeight = fitHeight / 24 * scale.zoomPercent / 100;
   useLayoutEffect(() => {
     const element = ref.current;
@@ -55,50 +54,50 @@ export function FlowChartScrollArea({ scale, label, children }: {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || hourHeight <= 0) return;
-    const requestedPosition = scale.positionRequest !== undefined && positionedRequest.current !== scale.positionRequest;
-    if (positionedDay.current === scale.dayKey && !requestedPosition) {
-      if (previousHourHeight.current > 0 && previousHourHeight.current !== hourHeight) {
+    if (positionedDay.current === scale.dayKey) {
+      if (previousHourHeight.current > 0 && (previousHourHeight.current !== hourHeight || previousInset.current !== historyInset)) {
         // The browser may already have clamped scrollTop to the shorter new
         // content. Use the last read minute, recorded before that clamp.
-        element.scrollTop = (viewedMinute.current ?? element.scrollTop / previousHourHeight.current * 60) / 60 * hourHeight;
+        const minute = viewedMinute.current ?? (element.scrollTop - previousInset.current) / previousHourHeight.current * 60;
+        element.scrollTop = minute / 60 * hourHeight + historyInset;
         expectedScrollTop.current = element.scrollTop;
       }
       previousHourHeight.current = hourHeight;
+      previousInset.current = historyInset;
       return;
     }
-    const restoredMinute = requestedPosition ? null : scale.initialScrollMinute;
-    const targetMinute = requestedPosition ? scale.nowMinute ?? scale.initialMinute : scale.initialMinute;
+    const restoredMinute = scale.initialScrollMinute;
+    const targetMinute = scale.initialMinute;
     if (restoredMinute == null && targetMinute === null) return;
-    // Position once per date, leaving a little context before the first run
-    // (before now for an explicit Now). Subsequent activity/tick updates must
-    // never pull a reader away.
+    // Position once per date, leaving a little context before the first run.
+    // Subsequent activity/tick updates must never pull a reader away.
     let plannedMinute = (targetMinute ?? 0) - 30 - 8 / hourHeight * 60;
-    if (!requestedPosition && scale.nowMinute != null) {
+    if (scale.nowMinute != null) {
       // Today moves down only as far as it takes to keep now 30 minutes above
       // the bottom when its records run past the screen.
       const visibleMinutes = (element.clientHeight || element.getBoundingClientRect().height) / hourHeight * 60;
       plannedMinute = Math.max(plannedMinute, scale.nowMinute + 30 - visibleMinutes);
     }
     viewedMinute.current = restoredMinute ?? Math.max(0, plannedMinute);
-    element.scrollTop = viewedMinute.current / 60 * hourHeight;
+    element.scrollTop = viewedMinute.current / 60 * hourHeight + historyInset;
     expectedScrollTop.current = element.scrollTop;
-    // Now is an explicit reading choice too. Remember its actual, possibly
-    // clamped position so a later revisit does not resurrect the pre-Now hour.
-    if (requestedPosition) onReadMinuteChange.current?.(element.scrollTop / hourHeight * 60);
     positionedDay.current = scale.dayKey;
-    if (scale.positionRequest !== undefined) positionedRequest.current = scale.positionRequest;
     previousHourHeight.current = hourHeight;
-  }, [scale.dayKey, hourHeight, scale.initialMinute, scale.nowMinute, scale.initialScrollMinute, scale.positionRequest]);
-  const style = { "--flow-scroll-hour-height": `${hourHeight}px` } as CSSProperties;
+    previousInset.current = historyInset;
+  }, [scale.dayKey, hourHeight, scale.initialMinute, scale.nowMinute, scale.initialScrollMinute, historyInset]);
+  const style = {
+    "--flow-scroll-hour-height": hourHeight + "px",
+    paddingBlock: historyLinked ? historyInset : undefined,
+  } as CSSProperties;
   return <div ref={ref} className="flow-chart-scroll-area" style={style} role="region" aria-label={label} tabIndex={0} onScroll={event => {
     const top = event.currentTarget.scrollTop;
     if (expectedScrollTop.current !== null && Math.abs(top - expectedScrollTop.current) < 1) return;
     expectedScrollTop.current = null;
     if (hourHeight > 0) {
-      viewedMinute.current = top / hourHeight * 60;
+      viewedMinute.current = (top - historyInset) / hourHeight * 60;
       positionedDay.current = scale.dayKey;
       previousHourHeight.current = hourHeight;
-      scale.onReadMinuteChange?.(viewedMinute.current);
+      scale.onReadMinuteChange?.(Math.max(0, viewedMinute.current));
     }
   }}>
     {children}

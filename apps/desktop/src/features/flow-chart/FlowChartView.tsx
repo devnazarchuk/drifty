@@ -167,6 +167,7 @@ export function FlowChartView({
     readonly anchorElement: HTMLElement;
     readonly restoreFocusTarget: HTMLElement | null;
     readonly initialView: ActivityInspectorView;
+    readonly historySegmentId?: string;
     /** The Day card that opened this cell, when one did (the panel's log describes that card). */
     readonly lane?: ActivityLaneSelection | null;
   } | null>(null);
@@ -233,6 +234,7 @@ export function FlowChartView({
     group: FlowBlockHoverGroup,
     target: HTMLButtonElement,
     initialView: ActivityInspectorView = "overview",
+    historySegmentId?: string,
   ) => {
     activityInspectorSessionIdRef.current += 1;
     const preview = previewAnchorRef.current;
@@ -274,6 +276,7 @@ export function FlowChartView({
       restoreFocusTarget: target,
       initialView,
       lane: fromLane,
+      historySegmentId,
     });
   }, [inspection.laneSelection, blocks, intervalMinutes, projectOptionsById, projectsById, segmentsById, deviceLabelById, boundaryMinutes, t]);
   // Keep a pinned Inspector bound to the exact source records selected when it
@@ -359,10 +362,17 @@ export function FlowChartView({
       ? flowGridElement?.querySelector<HTMLButtonElement>(`button[data-flow-minute="${group.startMinuteOfDay}"]`) ?? null
       : null;
     if (!group || !anchor) return;
-    anchor.scrollIntoView?.({ block: "center", inline: "center" });
-    openActivityInspector(group, anchor);
+    const scroller = anchor.closest<HTMLElement>(".flow-chart-scroll-area");
+    if (scroller) {
+      const cell = anchor.getBoundingClientRect();
+      const viewport = scroller.getBoundingClientRect();
+      scroller.scrollTop += cell.top - viewport.top + (cell.height - viewport.height) / 2;
+    } else if (orientation === "hoursAcross") {
+      anchor.scrollIntoView?.({ block: "center", inline: "center" });
+    }
+    openActivityInspector(group, anchor, "overview", revealSegmentId);
     onRevealSettledRef.current?.();
-  }, [flowGridElement, hoverGroupsByCell, openActivityInspector, revealSegmentId]);
+  }, [flowGridElement, hoverGroupsByCell, openActivityInspector, orientation, revealSegmentId]);
   const activityActionsDisabledReason = useMemo(() => {
     if (!activityInspector) return null;
     return resolveActivityActionsDisabledReason(
@@ -427,6 +437,7 @@ export function FlowChartView({
     setFlowGridElement={setFlowGridElement}
     onOpenActivity={openActivityInspector}
     inspectedGroup={activityInspector?.group ?? null}
+    historySegmentId={revealSegmentId ?? activityInspector?.historySegmentId}
     orientation={orientation}
     rowAside={rowAside}
     scrollScale={scrollScale}

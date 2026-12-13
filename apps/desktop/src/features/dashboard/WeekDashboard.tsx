@@ -1,5 +1,6 @@
 import { hoversWhileSelected, useActivityInspection } from "./ActivityInspectionContext";
 import { useStickyDuringLoad } from "./useStickyDuringLoad";
+import { CALENDAR_HISTORY_EDGE_PX } from "./calendarHistoryReveal";
 import type { DisplayLanguage } from "../localization/languageCatalog";
 import type { Ref } from "react";
 import { AppGlyph } from "../../components/AppGlyph";
@@ -426,7 +427,7 @@ export function WeekDashboard({
   const activityLabels = useActivityLabels();
   const renderedCalendarEvents = projectView?.calendarEvents ?? activityLabels?.weekCalendarEvents ?? calendarEvents;
   const historyRevealRange = `${startDay}:${endDay}:${startOfDayMinutes}`;
-  const [retainedHistoryReveal, setRetainedHistoryReveal] = useState<{ segmentId: string; range: string } | null>(null);
+  const [retainedHistoryReveal, setRetainedHistoryReveal] = useState<{ segmentId: string; range: string; fromHistory: boolean } | null>(null);
   const keptHistorySegmentId = revealSegmentId
     ?? (retainedHistoryReveal?.range === historyRevealRange ? retainedHistoryReveal.segmentId : null);
   useEffect(() => setRetainedHistoryReveal(null), [historyRevealRange]);
@@ -606,6 +607,10 @@ export function WeekDashboard({
     }
     return null;
   }, [arrangedCalendarEvents, calendarRows, keptHistorySegmentId]);
+
+  const historyLinked = Boolean(revealTarget && (revealSegmentId
+    ? !selectRevealedProjectRecord
+    : retainedHistoryReveal?.fromHistory));
 
   const autoScrollTargetMinute = useMemo(() => {
     if (revealTarget) return Math.min(maxCalendarMinute, minCalendarMinute + revealTarget.topMinutes);
@@ -853,7 +858,7 @@ export function WeekDashboard({
     if (!event || !element) return;
     // Acknowledging the link clears the request. Keep its short block in this
     // visible week so the inspector retains its anchor and close restores focus.
-    setRetainedHistoryReveal({ segmentId: revealSegmentId, range: historyRevealRange });
+    setRetainedHistoryReveal({ segmentId: revealSegmentId, range: historyRevealRange, fromHistory: !selectRevealedProjectRecord });
     openActivityInspector(
       event,
       element.querySelector<HTMLElement>(".week-v2-calendar__event-open") ?? element,
@@ -1020,7 +1025,9 @@ export function WeekDashboard({
                 );
               })}
             </div>
-            <div ref={calendarScrollerRef} className="week-v2-calendar__scroller" onScroll={event => {
+            <div ref={calendarScrollerRef} className="week-v2-calendar__scroller"
+              style={historyLinked ? { paddingBlock: CALENDAR_HISTORY_EDGE_PX } : undefined}
+              onScroll={event => {
               if (expectedScrollTop.current !== null && Math.abs(event.currentTarget.scrollTop - expectedScrollTop.current) < 1) return;
               expectedScrollTop.current = null;
               if (calendarHourHeight * 24 > event.currentTarget.clientHeight + 1) {
@@ -1049,7 +1056,7 @@ export function WeekDashboard({
                   <span className="week-v2-calendar__now-cap" aria-hidden="true" />
                 </div>
               ) : null}
-              {calendarRows.map((row) => {
+              {calendarRows.map((row, columnIndex) => {
                 const events = initialDataLoading ? [] : displayCalendarEvents.get(row.day) ?? [];
                 const plannedEvents = initialDataLoading ? [] : googleCalendarEvents.get(row.day) ?? [];
                 return (
@@ -1098,7 +1105,11 @@ export function WeekDashboard({
                       // before the next one, so blocks never overlap.
                       const nextTopMinutes = cardBlocks ? weekNextBlockTopMinutes(events, event) : null;
                       const spaceBeforeNext = nextTopMinutes === null ? Infinity : ((nextTopMinutes - event.topMinutes) / 60) * calendarHourHeight - 1;
-                      const drawnHeight = Math.max(3, Math.min(eventLayout.eventHeight, spaceBeforeNext));
+                      const linkedHistoryEvent = historyLinked && revealTarget?.eventId === event.id;
+                      const spaceBeforeDayEnd = linkedHistoryEvent
+                        ? ((maxCalendarMinute - minCalendarMinute - event.topMinutes) / 60) * calendarHourHeight
+                        : Infinity;
+                      const drawnHeight = Math.max(3, Math.min(eventLayout.eventHeight, spaceBeforeNext, spaceBeforeDayEnd));
                       const drawnClipped = drawnHeight < eventLayout.eventHeight;
                       const drawnCompact = eventLayout.isCompactEvent || drawnClipped;
                       const drawnTiny = eventLayout.isTinyEvent || drawnHeight < 12;
@@ -1120,8 +1131,13 @@ export function WeekDashboard({
                         dayColumnWidth === null ? null : dayColumnWidth - (event.laneCount > 1 ? 24 : 0),
                       );
                       const horizontalInset = 1 + WEEK_CALENDAR_EVENT_RIGHT_INSET_PX;
+                      const eventTop = (event.topMinutes / 60) * calendarHourHeight;
+                      const inspected = activityInspector?.event.id === event.id;
+                      const showHistoryLabel = linkedHistoryEvent && inspected
+                        && (drawnCompact || drawnTiny || (workLabel ? !showsWorkName : !showsAppName || event.isGroupedCluster)
+                          || (dayColumnWidth !== null && dayColumnWidth < 96));
                       const eventStyle: WeekCalendarEventStyle = {
-                        top: formatWeekDashboardAxisPixelValue((event.topMinutes / 60) * calendarHourHeight),
+                        top: formatWeekDashboardAxisPixelValue(eventTop),
                         height: formatWeekDashboardAxisPixelValue(drawnHeight),
                         // Blocks hug the left of their day (1px) and leave the free space on
                         // the right (5px), the direction concurrent lanes already cascade in.
@@ -1132,9 +1148,10 @@ export function WeekDashboard({
                       };
                       return (
                         <article
-                          className={`week-v2-calendar__event week-v2-calendar__event--${event.productivity}${event.isShort ? " week-v2-calendar__event--short" : ""}${event.isGroupedCluster ? " week-v2-calendar__event--grouped" : ""}${drawnTiny ? " week-v2-calendar__event--tiny" : ""}${eventLayout.isMicroEvent ? " week-v2-calendar__event--micro" : ""}${event.laneCount > 1 ? " week-v2-calendar__event--stacked" : ""}${event.laneCount > 2 ? " week-v2-calendar__event--dense" : ""}${drawnCompact ? " week-v2-calendar__event--compact" : ""}${namedLayout ? " week-v2-calendar__event--named" : ""}${namedLayout && drawnHeight < WEEK_WORK_ICON_TOP_ROW_MIN_HEIGHT_PX ? " week-v2-calendar__event--named-thin" : ""}${activityInspector?.event.id === event.id ? " is-inspected" : ""}`}
+                          className={`week-v2-calendar__event week-v2-calendar__event--${event.productivity}${event.isShort ? " week-v2-calendar__event--short" : ""}${event.isGroupedCluster ? " week-v2-calendar__event--grouped" : ""}${drawnTiny ? " week-v2-calendar__event--tiny" : ""}${eventLayout.isMicroEvent ? " week-v2-calendar__event--micro" : ""}${event.laneCount > 1 ? " week-v2-calendar__event--stacked" : ""}${event.laneCount > 2 ? " week-v2-calendar__event--dense" : ""}${drawnCompact ? " week-v2-calendar__event--compact" : ""}${namedLayout ? " week-v2-calendar__event--named" : ""}${namedLayout && drawnHeight < WEEK_WORK_ICON_TOP_ROW_MIN_HEIGHT_PX ? " week-v2-calendar__event--named-thin" : ""}${inspected ? " is-inspected" : ""}`}
                           data-funnel-classified-result={event.category !== "unknown" && event.segmentIds.some((id) => classifiedResultIds?.has(id)) ? "true" : undefined}
                           data-event-id={event.id}
+                          data-history-label={showHistoryLabel || undefined}
                           key={event.id}
                           onContextMenu={(contextMenuEvent) => {
                             contextMenuEvent.preventDefault();
@@ -1150,7 +1167,7 @@ export function WeekDashboard({
                             className="week-v2-calendar__event-open"
                             aria-label={`${workLabel ? workLabel.title + ", " : ""}${event.detailTitle.replace(/\n/g, ", ")}. ${t("dashboard.week.openActivity")}.`}
                             aria-haspopup={inspection.presentation === "panel" ? undefined : "dialog"}
-                            aria-expanded={activityInspector?.event.id === event.id}
+                            aria-expanded={inspected}
                             data-activity-inspector-trigger="true"
                             title={inspection.hover === "full" ? event.detailTitle : undefined}
                             onClick={(clickEvent) => openActivityInspector(event, clickEvent.currentTarget)}
@@ -1214,6 +1231,14 @@ export function WeekDashboard({
                             ) : null}
                             {eventLayout.showsInlineDetail && !drawnClipped && !awaitingName ? <em className="week-v2-calendar__event-detail"><span>{event.detailSummary}</span></em> : null}
                           </button>
+                          {showHistoryLabel ? (
+                            <span className="week-v2-calendar__history-label"
+                              aria-hidden="true"
+                              data-align={columnIndex > 3 ? "end" : undefined}
+                              data-below={eventTop < 32 || undefined}>
+                              {workLabel?.title ?? event.identities[0]?.label ?? event.appName}
+                            </span>
+                          ) : null}
                         </article>
                       );
                     })}

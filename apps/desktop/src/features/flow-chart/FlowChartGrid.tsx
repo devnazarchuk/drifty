@@ -1,4 +1,5 @@
 import { useActivityInspection } from "../dashboard/ActivityInspectionContext";
+import { CALENDAR_HISTORY_EDGE_PX } from "../dashboard/calendarHistoryReveal";
 import { isAdditionalDisplayLanguage, supplementalText } from "../localization/supplementalCopy";
 import { memo, useId, useMemo, useState } from "react";
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
@@ -29,7 +30,7 @@ export type FlowChartOrientation = "hoursAcross" | "hoursDown";
 export type FlowChartRowAside = {
   readonly header?: ReactNode;
   readonly render?: (logicalHour: number, clockHour: number) => ReactNode;
-  readonly overlay?: (phoneCellsByMinute: ReadonlyMap<number, PhoneFlowCell> | undefined) => ReactNode;
+  readonly overlay?: (phoneCellsByMinute: ReadonlyMap<number, PhoneFlowCell> | undefined, historySegmentId?: string) => ReactNode;
   /** A note in the aside column at the current-time line. While nothing is
    *  being recorded the line itself turns dashed. */
   readonly now?: { readonly note: ReactNode; readonly recording: "off" | "unknown" | null };
@@ -56,6 +57,7 @@ type FlowChartGridProps = {
   readonly setFlowGridElement: (element: HTMLDivElement | null) => void;
   readonly onOpenActivity?: (group: FlowBlockHoverGroup, target: HTMLButtonElement) => void;
   readonly inspectedGroup?: FlowBlockHoverGroup | null;
+  readonly historySegmentId?: string;
   /**
    * Dashboard-only cells stay pointer-readable without pretending to open an
    * editor. One focusable image represents each visual group; the remaining
@@ -96,6 +98,7 @@ export const FlowChartGrid = memo(function FlowChartGrid({
   setFlowGridElement,
   onOpenActivity,
   inspectedGroup = null,
+  historySegmentId,
   readOnlyPreview,
   orientation = "hoursAcross",
   rowAside,
@@ -279,7 +282,10 @@ export const FlowChartGrid = memo(function FlowChartGrid({
     const rows = (
       <>
         {readOnlyPreview ? null : <span id={keyboardHintId} className="sr-only">{t("dashboard.today.flowChartKeyboardHint")}</span>}
-        <div className="flow-chart-grid flow-chart-grid--hours-down" ref={setFlowGridElement} onKeyDown={readOnlyPreview ? undefined : moveCellFocus}>
+        <div className="flow-chart-grid flow-chart-grid--hours-down"
+          data-history-fit={historySegmentId && !scrollScale ? true : undefined}
+          style={historySegmentId && !scrollScale ? { marginBlock: CALENDAR_HISTORY_EDGE_PX } : undefined}
+          ref={setFlowGridElement} onKeyDown={readOnlyPreview ? undefined : moveCellFocus}>
           {timeRows.map((row) => {
             const hour = Math.floor(row.startMinute / 60);
             const clockHour = clockHourForLogicalHour(hour, boundaryMinutes);
@@ -292,7 +298,7 @@ export const FlowChartGrid = memo(function FlowChartGrid({
             );
           })}
           <span className="flow-chart-hour-endpoint" aria-hidden="true"><span className="flow-chart-time-label__text">{railLabel(clockHourForLogicalHour(HOURS.length, boundaryMinutes))}</span></span>
-          {rowAside?.overlay?.(phoneCellsByMinute)}
+          {rowAside?.overlay?.(phoneCellsByMinute, historySegmentId)}
           {nowMarker}
         </div>
       </>
@@ -310,7 +316,7 @@ export const FlowChartGrid = memo(function FlowChartGrid({
           {rowAside ? <span className="flow-chart-row-aside flow-chart-row-aside--head">{rowAside.header}</span> : null}
         </div>
         {scrollScale
-          ? <FlowChartScrollArea scale={scrollScale} label={t("dashboard.today.flowChart", { interval: intervalMinutes })}>{rows}</FlowChartScrollArea>
+          ? <FlowChartScrollArea scale={scrollScale} historyLinked={Boolean(historySegmentId)} label={t("dashboard.today.flowChart", { interval: intervalMinutes })}>{rows}</FlowChartScrollArea>
           : rows}
       </>
     );

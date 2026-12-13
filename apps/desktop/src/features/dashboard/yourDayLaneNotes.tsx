@@ -62,6 +62,7 @@ export type LaneNotesProps = {
   readonly height: number;
   readonly startOfDayMinutes: number;
   readonly phoneCellsByMinute?: ReadonlyMap<number, PhoneFlowCell>;
+  readonly historySegmentId?: string;
   /** The chip and its hover note for cards whose AI name is on its way; without it they show none. */
   readonly naming?: { readonly chip: string; readonly note: string };
 };
@@ -214,10 +215,24 @@ function phoneNotePlaces(
 /** Each card sits at its exact time and is as tall as that time on the chart's scale; zoom
  *  changes only the density. Names wrap within that height rather than enlarging the card;
  *  only a card too short for one line is raised to it, where the lane has room (laneCardPlaces). */
-export function LaneNotes({ items, interact, duration, height, startOfDayMinutes, phoneCellsByMinute, icon, naming }: LaneNotesProps) {
+export function LaneNotes({ items, interact, duration, height, startOfDayMinutes, phoneCellsByMinute, historySegmentId, icon, naming }: LaneNotesProps) {
   const { effectiveLanguage, t } = useLocalization();
   const sorted = useMemo(() => byTime(items), [items]);
-  const places = useMemo(() => laneCardPlaces(sorted, height), [sorted, height]);
+  const linkedItem = historySegmentId === undefined
+    ? undefined
+    : sorted.find(({ event }) => event.segmentIds.includes(historySegmentId));
+  const places = useMemo(() => {
+    const cards = laneCardPlaces(sorted, height);
+    if (!linkedItem || height < LANE_ONE_LINE_PX) return cards;
+
+    // A directly opened short card gets one readable line, even at the end of the day.
+    const index = cards.findIndex(({ item }) => item === linkedItem);
+    const card = cards[index];
+    if (card && card.height - card.contentOffset < LANE_ONE_LINE_PX) {
+      cards[index] = { ...card, top: Math.min(card.top, height - LANE_ONE_LINE_PX), height: LANE_ONE_LINE_PX, contentOffset: 0 };
+    }
+    return cards;
+  }, [sorted, height, linkedItem]);
   const runs = useMemo(() => laneShortRuns(places), [places]);
   const phoneNotes = useMemo(() => phoneNotePlaces(phoneCellsByMinute,
     [...places, ...runs.map((run) => ({ item: run.lead, top: run.top, height: run.height, contentOffset: 0, borrowing: false }))],
@@ -235,6 +250,7 @@ export function LaneNotes({ items, interact, duration, height, startOfDayMinutes
         aria-label={item.hoverTitle + (chip ? "\n" + chip.note : "")}
         title={chip?.note}
         data-event-id={item.event.id}
+        data-history-record={item === linkedItem || undefined}
         data-start-minute={item.drawnTop}
         data-duration-minutes={drawnMinutes(item)}
         data-work-label-origin={item.origin}

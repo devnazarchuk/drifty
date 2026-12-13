@@ -294,6 +294,12 @@
   padding-top: var(--lane-content-offset);
 }
 
+.your-day-rows .your-day-lane .your-day-anchored-card[data-history-record] {
+  z-index: 3;
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 /* A card of a window still open, whose AI name is on its way: a "Naming" chip
    between its name and length (yourDayLaneNotes.tsx). */
 .your-day-naming-chip {
