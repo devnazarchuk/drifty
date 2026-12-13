@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import math
+import os
+import re
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 
@@ -36,6 +41,8 @@ def _idle_reader() -> IdleReader | None:
     _reader = _make_quartz_reader() or _make_ctypes_reader()
     if _reader is None:
         _reader = _make_windows_reader()
+    if _reader is None:
+        _reader = _make_linux_reader()
     _reader_initialized = True
     return _reader
 
@@ -98,5 +105,112 @@ def _make_windows_reader() -> IdleReader | None:
             # negatives, rather than reporting a fabricated zero.
             return -1.0
         return sample.idle_seconds
+
+    return read
+
+
+class _XScreenSaverInfo(ctypes.Structure):
+    _fields_ = [
+        ("window", ctypes.c_ulong),
+        ("state", ctypes.c_int),
+        ("kind", ctypes.c_int),
+        ("til_or_since", ctypes.c_ulong),
+        ("idle", ctypes.c_ulong),
+        ("event_mask", ctypes.c_ulong),
+    ]
+
+
+def _make_linux_reader() -> IdleReader | None:
+    """Idle time on Linux.
+
+    An X11 session can be read from the XScreenSaver extension. Under Wayland
+    the X server is XWayland, whose idle counter does not see input in native
+    Wayland windows, so it is skipped there: a stale X counter would report an
+    active person as idle and stop recording their work. Wayland falls back to
+    the desktop's ScreenSaver DBus service, when one is installed.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        x11_reader = _make_x11_idle_reader()
+        if x11_reader is not None:
+            return x11_reader
+    return _make_screensaver_dbus_reader()
+
+
+def _make_x11_idle_reader() -> IdleReader | None:
+    if not os.environ.get("DISPLAY"):
+        return None
+    try:
+        xlib = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+        xss = ctypes.CDLL(ctypes.util.find_library("Xss") or "libXss.so.1")
+    except OSError:
+        return None
+
+    xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    xlib.XOpenDisplay.restype = ctypes.c_void_p
+    xlib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    xlib.XDefaultRootWindow.restype = ctypes.c_ulong
+    xss.XScreenSaverAllocInfo.restype = ctypes.POINTER(_XScreenSaverInfo)
+    xss.XScreenSaverQueryInfo.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XScreenSaverInfo),
+    ]
+    xss.XScreenSaverQueryInfo.restype = ctypes.c_int
+
+    display = xlib.XOpenDisplay(None)
+    if not display:
+        return None
+    info = xss.XScreenSaverAllocInfo()
+    if not info:
+        return None
+    root = xlib.XDefaultRootWindow(display)
+
+    def read() -> float:
+        if not xss.XScreenSaverQueryInfo(display, root, info):
+            return -1.0
+        return info.contents.idle / 1000.0
+
+    return read
+
+
+_DBUS_IDLE_SECONDS = re.compile(r"uint32\s+(\d+)")
+
+
+def parse_screensaver_dbus_idle_seconds(output: str | None) -> float | None:
+    """Seconds from `gdbus call ... GetSessionIdleTime` output, or None."""
+    match = _DBUS_IDLE_SECONDS.search(output or "")
+    if match is None:
+        return None
+    return int(match.group(1)) / 1000.0
+
+
+def _make_screensaver_dbus_reader() -> IdleReader | None:
+    gdbus = shutil.which("gdbus")
+    if gdbus is None:
+        return None
+
+    def read() -> float:
+        try:
+            result = subprocess.run(
+                [
+                    gdbus, "call",
+                    "--session",
+                    "--dest", "org.freedesktop.ScreenSaver",
+                    "--object-path", "/org/freedesktop/ScreenSaver",
+                    "--method", "org.freedesktop.ScreenSaver.GetSessionIdleTime",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=1.0,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return -1.0
+        if result.returncode != 0:
+            return -1.0
+        seconds = parse_screensaver_dbus_idle_seconds(result.stdout)
+        return -1.0 if seconds is None else seconds
 
     return read
