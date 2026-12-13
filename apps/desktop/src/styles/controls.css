@@ -1,18 +1,20 @@
 /* Controls and nested surfaces (2026-11-06 component pass).
 
-   Segmented controls come in two sizes: 28px for page-level choices (the
-   Classification Day/Week, the Calendar Day/Week, Insights Week/Month/90 days, Leaderboard
-   Daily/Weekly/Monthly) and 24px for choices inside a block or chart head
-   (Productivity/Category/Project, timeline zoom, the Insights chart toggle).
-   Both use one recipe: a quiet tinted track, 12px medium labels, and a white
-   thumb for the selected option, rounded 8px outside and 6px inside.
+   Segmented controls share one 24px recipe: a quiet tinted track, 12px medium
+   labels, and a white thumb for the selected option, rounded 8px outside and
+   6px inside. Page-level choices (the Classification Day/Week, the Calendar
+   Day/Week, Insights Week/Month/90 days, Leaderboard Daily/Weekly/Monthly) were
+   28px until 2026-12-13; beside the text-only date navigator that filled track
+   read as the heaviest object in the header, so they now match the choices
+   inside a block or chart head (Productivity/Category/Project, timeline zoom,
+   the Insights chart toggle).
 
    A block inside a block no longer draws its own border: chart plots and the
    Breakdown rail's KPI card read as one surface with their block, separated
    by space or a light fill instead of a second outline. */
 
 .app-shell .content {
-  --control-h: 28px;
+  --control-h: 24px;
   --control-h-compact: 24px;
   --control-track: color-mix(in srgb, var(--text) 6%, transparent);
   --control-thumb: var(--seg-thumb-bg, var(--surface));
