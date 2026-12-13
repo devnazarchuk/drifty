@@ -37,13 +37,6 @@ export type FocusSession = {
   /** Drift alerts and automatic closes delivered while it ran. */
   readonly alerts: number;
   readonly closes: number;
-  /**
-   * The id the account shares this session under with the iPhone and other
-   * computers (a UUID), and the account's revision this computer last sent or
-   * applied.
-   */
-  readonly sharedId?: string;
-  readonly sharedRevision?: number;
 };
 
 export type FocusSessionSummary = {
@@ -253,8 +246,6 @@ function readSession(value: unknown): FocusSession | null {
     focusSecondsAtStart: finite(raw.focusSecondsAtStart) ? raw.focusSecondsAtStart : null,
     alerts: finite(raw.alerts) ? raw.alerts : 0,
     closes: finite(raw.closes) ? raw.closes : 0,
-    ...(typeof raw.sharedId === "string" && SHARED_ID.test(raw.sharedId) ? { sharedId: raw.sharedId } : {}),
-    ...(finite(raw.sharedRevision) && raw.sharedRevision >= 1 ? { sharedRevision: raw.sharedRevision } : {}),
   };
 }
 
@@ -330,7 +321,6 @@ export function startFocusSession(options: {
     focusSecondsAtStart: typeof options.focusSecondsNow === "number" ? options.focusSecondsNow : null,
     alerts: 0,
     closes: 0,
-    sharedId: newSharedId(),
   };
   write({ ...finished, active: session, summary: null });
   return session;
@@ -404,78 +394,6 @@ export function endFocusSession(options: { readonly now?: number; readonly focus
   const next = finishedState(current, options.now ?? Date.now(), options.focusSecondsNow ?? null);
   write(next);
   return next.summary;
-}
-
-/* ── Sharing with the iPhone and other computers ─────────────────────── */
-
-const SHARED_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-function newSharedId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  const hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
-/** A session as the account shares it: the Mac's layout without local counters. */
-export type SharedFocusSession = {
-  readonly id: string;
-  readonly mode: FocusSessionMode;
-  readonly startedAt: number;
-  readonly anchorAt: number;
-  readonly endsAt: number;
-  readonly plan?: PomodoroPlan;
-  readonly endedAt?: number;
-  readonly revision: number;
-};
-
-/**
- * Applies the account's session from another device: a start, a skipped break
- * or an end. Returns whether this computer now matches it, so it can tell the
- * account it applied that revision.
- */
-export function adoptSharedFocusSession(shared: SharedFocusSession, now = Date.now()): boolean {
-  const current = read();
-  const active = current.active;
-  const isCurrent = active?.sharedId?.toLowerCase() === shared.id.toLowerCase();
-  if (shared.endedAt !== undefined || shared.endsAt <= now) {
-    if (isCurrent) write(finishedState(current, Math.min(now, shared.endedAt ?? now), null));
-    return isCurrent;
-  }
-  const plan = shared.mode === "pomodoro" ? (shared.plan && validPomodoroPlan(shared.plan)) ?? undefined : undefined;
-  if (shared.mode === "pomodoro" && !plan) return false;
-  if (isCurrent && active) {
-    if ((active.sharedRevision ?? 0) >= shared.revision) return true;
-    write({ ...current, active: { ...active, endsAt: shared.endsAt, anchorAt: shared.anchorAt, sharedRevision: shared.revision } });
-    return true;
-  }
-  // A session that started earlier never replaces one running here, as on
-  // the account; this one goes up instead.
-  if (active && now < active.endsAt && shared.startedAt < active.startedAt) return false;
-  const finished = active ? finishedState(current, now, null) : current;
-  const session: FocusSession = {
-    id: `focus-${shared.startedAt.toString(36)}`,
-    mode: shared.mode,
-    startedAt: shared.startedAt,
-    endsAt: shared.endsAt,
-    ...(shared.anchorAt !== shared.startedAt ? { anchorAt: shared.anchorAt } : {}),
-    ...(plan ? { plan } : {}),
-    focusSecondsAtStart: null,
-    alerts: 0,
-    closes: 0,
-    sharedId: shared.id.toLowerCase(),
-    sharedRevision: shared.revision,
-  };
-  write({ ...finished, active: session, summary: null });
-  return true;
-}
-
-/** Remembers the account's revision for the running session. */
-export function noteSharedFocusRevision(sharedId: string, revision: number): void {
-  const current = read();
-  const active = current.active;
-  if (!active || active.sharedId?.toLowerCase() !== sharedId.toLowerCase()) return;
-  if ((active.sharedRevision ?? 0) >= revision) return;
-  write({ ...current, active: { ...active, sharedRevision: revision } });
 }
 
 export function dismissFocusSummary(): void {

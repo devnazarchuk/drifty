@@ -9,7 +9,6 @@ import {
   useFocusSessionClock,
   type FocusSession,
 } from "./focusSession";
-import { useSharedFocusDevices } from "./useSharedFocusSession";
 import "./focusSession.css";
 
 /*
@@ -114,8 +113,6 @@ function RunningPanel({ session, now, anchor, onClose, focusSecondsToday }: {
   const left = formatCountdown((phase?.end ?? session.endsAt) - now);
   const endsAt = clockLabel(session.endsAt, locale);
   const state = onBreak ? t("focus.session.break") : t("focus.session.focusing");
-  const shared = useSharedFocusDevices();
-  const onIPhone = shared.onIPhone && session.sharedId !== undefined && shared.sharedId === session.sharedId.toLowerCase();
   const end = () => {
     endFocusSession({ focusSecondsNow: focusSecondsToday });
     onClose();
@@ -130,7 +127,6 @@ function RunningPanel({ session, now, anchor, onClose, focusSecondsToday }: {
       </span>
       <span className="fs-hero__time">{left}</span>
       <span className="fs-hero__sub">{t("focus.session.endsAt", { time: endsAt })}</span>
-      {onIPhone ? <span className="fs-hero__device">{t("focus.session.onIPhone")}</span> : null}
       <button type="button" className="fs-hero__end" onClick={end}>{t("focus.session.end")}</button>
     </Popover>
   );

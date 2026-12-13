@@ -39,8 +39,7 @@ export class DeviceSyncHttpError extends Error {
 }
 
 async function postSyncAction<TResponse>(
-  action: "push" | "pull" | "purge" | "devices" | "resume" | "phone-range" | "remote-status" | "remote-poll" | "remote-consume" | "remote-dismiss"
-    | "focus-get" | "focus-put" | "focus-ack",
+  action: "push" | "pull" | "purge" | "devices" | "resume" | "phone-range" | "remote-status" | "remote-poll" | "remote-consume" | "remote-dismiss",
   expectedAccountId: string,
   extra: Record<string, unknown> = {},
 ): Promise<TResponse> {
@@ -56,10 +55,9 @@ async function postSyncAction<TResponse>(
   if (!sessionAccountId || sessionAccountId !== expectedAccountId) {
     throw new DeviceSyncHttpError(409, "The signed-in account changed during device sync.", null, "sync_account_changed");
   }
-  // Purging, reading the iPhone's phone time, listing the account's computers
-  // and the shared focus session never register this Mac.
-  const needsCloudDevice = action !== "purge" && action !== "phone-range" && action !== "remote-status"
-    && !action.startsWith("focus-");
+  // Purging, reading the iPhone's phone time and listing the account's
+  // computers never register this Mac.
+  const needsCloudDevice = action !== "purge" && action !== "phone-range" && action !== "remote-status";
   const cloudDevice = needsCloudDevice ? await readCloudDevicePayload() : null;
   if (needsCloudDevice && !cloudDevice) {
     throw new Error("Device identity is unavailable.");
@@ -342,47 +340,4 @@ type ComputerSyncStatus = { readonly devices?: ReadonlyArray<{ readonly enabled?
 export async function readAnyComputerSyncing(accountId: string): Promise<boolean> {
   const status = await postSyncAction<ComputerSyncStatus>("remote-status", accountId);
   return (status.devices ?? []).some((device) => device.enabled === true);
-}
-
-/* ── Shared focus session ─────────────────────────────────────────────── */
-
-export type SharedFocusSessionWire = {
-  readonly id: string;
-  readonly mode: "single" | "pomodoro";
-  readonly startedAt: string;
-  readonly anchorAt: string;
-  readonly endsAt: string;
-  readonly plan?: { readonly focusMinutes: number; readonly breakMinutes: number; readonly rounds: number };
-  readonly endedAt?: string;
-  readonly revision?: number;
-};
-
-export type SharedFocusReceipt = { readonly deviceKind: string; readonly revision: number; readonly receivedAt: string };
-
-/**
- * The account's running focus session, shared with the iPhone and other
- * computers: only its times and pomodoro plan, never activity. Like reading
- * phone time, it registers no cloud device.
- */
-export async function fetchSharedFocusSession(accountId: string) {
-  return postSyncAction<{ session?: SharedFocusSessionWire | null; receipts?: SharedFocusReceipt[] }>("focus-get", accountId);
-}
-
-/** Stores a start, a skipped break or an end; a refused change returns the account's session. */
-export async function putSharedFocusSession(
-  accountId: string,
-  session: SharedFocusSessionWire,
-  source: "mac" | "windows",
-  baseRevision: number | null,
-) {
-  return postSyncAction<{ accepted?: boolean; session?: SharedFocusSessionWire }>("focus-put", accountId, {
-    session, source, ...(baseRevision !== null ? { baseRevision } : {}),
-  });
-}
-
-export async function acknowledgeSharedFocusSession(
-  accountId: string,
-  receipt: { deviceKind: "mac" | "windows"; deviceKey: string; sessionId: string; revision: number },
-) {
-  return postSyncAction<{ recorded?: boolean }>("focus-ack", accountId, receipt);
 }
