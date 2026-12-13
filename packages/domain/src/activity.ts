@@ -2,12 +2,12 @@ import type { BrowserContentContext } from "./browserContentContext";
 import type { AdaptiveContentContext } from "./adaptiveContentContext";
 import { isLiveCustomActivityCategory, type LiveCustomActivityCategory } from "./liveClassificationPolicy";
 
-export type TrackerSource = "nsworkspace" | "accessibility" | "win32-foreground" | "win32-foreground-untitled" | "manual" | "browser-history-import" | "external-history-import" | "unknown";
+export type TrackerSource = "nsworkspace" | "accessibility" | "win32-foreground" | "win32-foreground-untitled" | "hyprland" | "x11-ewmh" | "manual" | "browser-history-import" | "external-history-import" | "unknown";
 export type SiteSource = "applescript" | "applescript-front-window" | "accessibility-address-bar" | "browser-history-title" | "browser-history-import" | "windows-uia-document" | "browser-extension" | "window-title" | "unknown" | null;
 export type BrowserAutomationStatus = "granted" | "denied" | "unavailable" | "stale" | "empty_result" | "not_applicable";
 export type BrowserHistoryStatus = "unsupported" | "no_profile_root" | "no_readable_database" | "no_match" | "matched";
 export type SystemTransientActivity = "mission_control" | "app_switcher" | "launchpad" | "spotlight" | "system_overlay" | null;
-export type FrontmostCaptureSource = "system-events" | "lsappinfo" | "nsworkspace" | "win32-foreground" | "uwp-frame-host" | "unavailable";
+export type FrontmostCaptureSource = "system-events" | "lsappinfo" | "nsworkspace" | "win32-foreground" | "uwp-frame-host" | "hyprland" | "x11-ewmh" | "unavailable";
 // Which mechanism produced windowTitle: the frontmost System Events pass, or
 // the browser automation pass that reads the tab and its window title
 // together. Absent when the capture never got a title.
@@ -156,7 +156,7 @@ export interface ActivitySegment {
   frontmostCaptureError?: string | null;
   frontmostFallbackError?: string | null;
   windowTitleSource?: WindowTitleSource | null;
-  platform: "macos" | "windows" | "android" | "ios";
+  platform: "macos" | "windows" | "linux" | "android" | "ios";
   source: TrackerSource;
   /** Local capture support only; foreground audio never proves productivity or attention. */
   engagementEvidence?: "foreground-audio" | null;

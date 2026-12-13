@@ -46,6 +46,9 @@ FrontmostCaptureSource = Literal[
     # Windows mechanisms
     "win32-foreground",
     "uwp-frame-host",
+    # Linux mechanisms
+    "hyprland",
+    "x11-ewmh",
     "unavailable",
 ]
 EngagementEvidence = Literal["foreground-audio"]
