@@ -12,6 +12,15 @@ from app.permissions.accessibility import accessibility_granted
 
 
 _MACOS_ONLY = unittest.skipUnless(sys.platform == "darwin", "macOS accessibility APIs")
+_LINUX_ONLY = unittest.skipUnless(sys.platform.startswith("linux"), "Linux capture has no accessibility gate")
+
+
+@_LINUX_ONLY
+class LinuxAccessibilityTests(unittest.TestCase):
+    def test_accessibility_is_granted_without_an_os_grant(self) -> None:
+        with patch("app.permissions.accessibility.read_front_window_title", return_value=None) as probe:
+            self.assertTrue(accessibility_granted())
+        probe.assert_not_called()
 
 
 @_MACOS_ONLY

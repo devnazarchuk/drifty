@@ -20,6 +20,11 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
 
         return read_windows_snapshot()
 
+    if sys.platform.startswith("linux"):
+        from app.tracker.linux_workspace import current_snapshot as read_linux_snapshot
+
+        return read_linux_snapshot(include_system_transient=include_system_transient)
+
     from app.tracker.macos_workspace import current_snapshot as read_macos_snapshot
 
     return read_macos_snapshot(include_system_transient=include_system_transient)

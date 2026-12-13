@@ -57,6 +57,10 @@ def accessibility_granted() -> bool:
     """
     if sys.platform == "win32":
         return True
+    if sys.platform.startswith("linux"):
+        # X11 and Hyprland expose the active window to the user's own session;
+        # there is no OS-level permission grant to probe for.
+        return True
     return read_front_window_title() is not None
 
 

@@ -1,0 +1,333 @@
+"""Linux foreground-activity capture.
+
+Two backends, chosen from the session environment:
+
+1. Hyprland (Wayland): ``hyprctl -j activewindow`` while
+   ``HYPRLAND_INSTANCE_SIGNATURE`` is set.
+2. X11: the EWMH ``_NET_ACTIVE_WINDOW`` window read through libX11 (ctypes),
+   while ``DISPLAY`` is set.
+
+Anything else reports ``frontmost_capture_source="unavailable"`` with a typed
+error instead of borrowing the macOS capture. LibX11 and hyprctl are the only
+boundaries: identity parsing, title decoding and snapshot assembly stay pure so
+they are covered on any platform.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import json
+import os
+import subprocess
+from dataclasses import dataclass
+from typing import Callable, Literal, Mapping
+
+from app.text_safety import replace_lone_surrogates
+from app.tracker.capture_contract import Snapshot, utc_now_iso
+
+HYPRCTL_TIMEOUT_SECONDS = 1.0
+_X11_MAX_PROPERTY_WORDS = 1024
+
+CaptureSource = Literal["hyprland", "x11-ewmh"]
+
+
+@dataclass(frozen=True)
+class LinuxWindow:
+    """One foreground observation from a Linux backend."""
+
+    app_name: str
+    window_title: str | None
+    pid: int | None
+    source: CaptureSource
+
+
+# Desktop-file style window classes of the browsers this repository names
+# elsewhere. An unknown class stays an ordinary app instead of being guessed.
+_LINUX_BROWSER_NAMES = {
+    "firefox": "Firefox",
+    "firefox-esr": "Firefox",
+    "librewolf": "LibreWolf",
+    "google-chrome": "Google Chrome",
+    "google-chrome-stable": "Google Chrome",
+    "chromium": "Chromium",
+    "chromium-browser": "Chromium",
+    "brave-browser": "Brave",
+    "brave": "Brave",
+    "vivaldi-stable": "Vivaldi",
+    "opera": "Opera",
+    "zen": "Zen",
+    "zen-browser": "Zen",
+}
+
+
+def select_backend(env: Mapping[str, str] | None = None) -> Literal["hyprland", "x11", "unavailable"]:
+    """Which capture backend this session supports, from its environment."""
+    values = os.environ if env is None else env
+    if values.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return "hyprland"
+    if values.get("DISPLAY"):
+        return "x11"
+    return "unavailable"
+
+
+def browser_display_name(app_name: str | None) -> str | None:
+    """The browser product name for a Linux window class, when it is one."""
+    if not app_name:
+        return None
+    return _LINUX_BROWSER_NAMES.get(app_name.strip().casefold())
+
+
+def process_name(pid: int | None) -> str | None:
+    """The executable name of a process, from /proc; None when unreadable."""
+    if not pid or pid <= 0:
+        return None
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as handle:
+            name = handle.read().strip()
+    except OSError:
+        return None
+    return name or None
+
+
+def parse_hyprland_activewindow(payload: object) -> LinuxWindow | None:
+    """Map one `hyprctl -j activewindow` object onto the shared window shape."""
+    if not isinstance(payload, dict):
+        return None
+    app_name = _clean_text(payload.get("class")) or _clean_text(payload.get("initialClass"))
+    title = _clean_text(payload.get("title"))
+    pid = payload.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        pid = None
+    if not app_name:
+        app_name = process_name(pid)
+    if not app_name:
+        return None
+    return LinuxWindow(app_name=app_name, window_title=title, pid=pid, source="hyprland")
+
+
+def read_hyprland_window(
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> tuple[LinuxWindow | None, str | None]:
+    """Ask Hyprland for its active window; returns (window, capture error)."""
+    try:
+        result = run(
+            ["hyprctl", "-j", "activewindow"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=HYPRCTL_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "hyprctl is unavailable for this Hyprland session."
+    if result.returncode != 0:
+        return None, f"hyprctl exited with {result.returncode}."
+    try:
+        payload = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return None, "hyprctl returned unreadable JSON."
+    window = parse_hyprland_activewindow(payload)
+    if window is None:
+        return None, "Hyprland reported no readable active window."
+    return window, None
+
+
+def parse_wm_class(raw: bytes | None) -> str | None:
+    """The stable class from WM_CLASS (instance\\0class\\0), not the instance."""
+    if not raw:
+        return None
+    parts = [part.decode("utf-8", "replace").strip() for part in raw.split(b"\x00") if part.strip()]
+    if not parts:
+        return None
+    return parts[1] if len(parts) > 1 else parts[0]
+
+
+def parse_x11_text(raw: bytes | None) -> str | None:
+    """Decode a NUL-terminated X11 text property."""
+    if not raw:
+        return None
+    text = raw.rstrip(b"\x00").decode("utf-8", "replace").strip()
+    return text or None
+
+
+class _X11Display:
+    """The three libX11 calls X11 capture needs, with their real signatures."""
+
+    def __init__(self) -> None:
+        library = ctypes.util.find_library("X11") or "libX11.so.6"
+        self.lib = ctypes.CDLL(library)
+        self.lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.lib.XOpenDisplay.restype = ctypes.c_void_p
+        self.lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        self.lib.XDefaultRootWindow.restype = ctypes.c_ulong
+        self.lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        self.lib.XInternAtom.restype = ctypes.c_ulong
+        self.lib.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_long,
+            ctypes.c_long,
+            ctypes.c_int,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        self.lib.XGetWindowProperty.restype = ctypes.c_int
+        self.lib.XFree.argtypes = [ctypes.c_void_p]
+        self.lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        self.display = self.lib.XOpenDisplay(None)
+        if not self.display:
+            raise OSError("XOpenDisplay failed")
+        self.root = self.lib.XDefaultRootWindow(self.display)
+
+    def _property(self, window: int, name: str, words: int) -> tuple[int, ctypes.c_void_p, int, int]:
+        atom = self.lib.XInternAtom(self.display, name.encode("ascii"), 0)
+        actual_type = ctypes.c_ulong()
+        actual_format = ctypes.c_int()
+        nitems = ctypes.c_ulong()
+        bytes_after = ctypes.c_ulong()
+        prop = ctypes.c_void_p()
+        if not atom:
+            return 0, prop, 0, 0
+        status = self.lib.XGetWindowProperty(
+            self.display,
+            window,
+            atom,
+            0,
+            words,
+            0,
+            0,
+            ctypes.byref(actual_type),
+            ctypes.byref(actual_format),
+            ctypes.byref(nitems),
+            ctypes.byref(bytes_after),
+            ctypes.byref(prop),
+        )
+        if status != 0 or not prop.value:
+            if prop.value:
+                self.lib.XFree(prop)
+            return 0, prop, 0, 0
+        return status, prop, actual_format.value, nitems.value
+
+    def text(self, window: int, name: str) -> bytes | None:
+        """A format-8 property, such as WM_CLASS or _NET_WM_NAME."""
+        status, prop, actual_format, nitems = self._property(window, name, _X11_MAX_PROPERTY_WORDS)
+        if not status or not prop.value:
+            return None
+        try:
+            if actual_format != 8:
+                return None
+            return ctypes.string_at(prop, nitems)
+        finally:
+            self.lib.XFree(prop)
+
+    def cardinals(self, window: int, name: str, count: int = 1) -> list[int]:
+        """A format-32 property, such as _NET_ACTIVE_WINDOW or _NET_WM_PID.
+
+        Xlib returns format-32 data as an array of C ``long``, so each item is
+        read through ``c_ulong`` rather than assumed to be 4 bytes wide.
+        """
+        status, prop, actual_format, nitems = self._property(window, name, count)
+        if not status or not prop.value:
+            return []
+        try:
+            if actual_format != 32:
+                return []
+            values = ctypes.cast(prop, ctypes.POINTER(ctypes.c_ulong))
+            return [int(values[index]) for index in range(min(nitems, count))]
+        finally:
+            self.lib.XFree(prop)
+
+    def close(self) -> None:
+        if self.display:
+            self.lib.XCloseDisplay(self.display)
+            self.display = None
+
+
+def read_x11_window(display: _X11Display | None = None) -> tuple[LinuxWindow | None, str | None]:
+    """Read the EWMH active window; returns (window, capture error)."""
+    owned = display is None
+    if display is None:
+        try:
+            display = _X11Display()
+        except (OSError, AttributeError):
+            return None, "The X11 display is unavailable."
+    try:
+        active = display.cardinals(display.root, "_NET_ACTIVE_WINDOW")
+        if not active or active[0] == 0:
+            return None, "The window manager reports no active window."
+        window_id = active[0]
+        app_name = parse_wm_class(display.text(window_id, "WM_CLASS"))
+        pids = display.cardinals(window_id, "_NET_WM_PID")
+        pid = pids[0] if pids and pids[0] > 0 else None
+        if not app_name:
+            app_name = process_name(pid)
+        title = parse_x11_text(display.text(window_id, "_NET_WM_NAME"))
+        if not app_name:
+            return None, "The active X11 window has no readable app identity."
+        return LinuxWindow(app_name=app_name, window_title=title, pid=pid, source="x11-ewmh"), None
+    finally:
+        if owned and display is not None:
+            display.close()
+
+
+def build_snapshot(
+    window: LinuxWindow | None,
+    observed_at: str | None = None,
+    capture_error: str | None = None,
+) -> Snapshot:
+    """Assemble the shared Snapshot shape from Linux capture results."""
+    observed = observed_at or utc_now_iso()
+    if window is None:
+        return Snapshot(
+            observed_at=observed,
+            app_name="Unavailable",
+            bundle_id=None,
+            window_title=None,
+            source="unknown",
+            frontmost_capture_source="unavailable",
+            frontmost_capture_error=capture_error or "No Linux foreground capture is available.",
+        )
+    browser = browser_display_name(window.app_name)
+    return Snapshot(
+        observed_at=observed,
+        app_name=window.app_name,
+        bundle_id=None,
+        window_title=window.window_title,
+        source=window.source,
+        frontmost_capture_source=window.source,
+        browser_name=browser,
+        browser_automation_status="unavailable" if browser else "not_applicable",
+        browser_automation_error="Browser page context is not captured on Linux yet." if browser else None,
+    )
+
+
+def current_snapshot(include_system_transient: bool = True) -> Snapshot:
+    """The foreground snapshot for this Linux session.
+
+    ``include_system_transient`` is accepted for dispatcher parity; Linux
+    backends do not report macOS-style transient system UI.
+    """
+    del include_system_transient
+    observed_at = utc_now_iso()
+    backend = select_backend()
+    if backend == "hyprland":
+        window, error = read_hyprland_window()
+        return build_snapshot(window, observed_at, error)
+    if backend == "x11":
+        window, error = read_x11_window()
+        return build_snapshot(window, observed_at, error)
+    return build_snapshot(None, observed_at, "No Hyprland or X11 session detected.")
+
+
+def _clean_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = replace_lone_surrogates(value).strip()
+    return text or None

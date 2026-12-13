@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SERVICE_ROOT))
+
+from app.tracker import linux_workspace, platform_workspace
+from app.tracker.linux_workspace import (
+    LinuxWindow,
+    browser_display_name,
+    build_snapshot,
+    parse_hyprland_activewindow,
+    parse_wm_class,
+    parse_x11_text,
+    process_name,
+    read_hyprland_window,
+    read_x11_window,
+    select_backend,
+)
+
+
+class BackendSelectionTests(unittest.TestCase):
+    def test_hyprland_wins_over_x11(self) -> None:
+        env = {"HYPRLAND_INSTANCE_SIGNATURE": "sig", "DISPLAY": ":0"}
+        self.assertEqual(select_backend(env), "hyprland")
+
+    def test_x11_when_only_display_is_set(self) -> None:
+        self.assertEqual(select_backend({"DISPLAY": ":0"}), "x11")
+
+    def test_unavailable_without_a_session(self) -> None:
+        self.assertEqual(select_backend({}), "unavailable")
+
+
+class HyprlandParsingTests(unittest.TestCase):
+    def test_maps_the_active_window(self) -> None:
+        window = parse_hyprland_activewindow(
+            {"class": "firefox", "title": "Docs - Firefox", "pid": 42}
+        )
+        self.assertEqual(window, LinuxWindow("firefox", "Docs - Firefox", 42, "hyprland"))
+
+    def test_falls_back_to_initial_class(self) -> None:
+        window = parse_hyprland_activewindow({"class": "", "initialClass": "kitty", "title": "~"})
+        self.assertEqual(window.app_name, "kitty")
+
+    def test_rejects_a_missing_identity(self) -> None:
+        self.assertIsNone(parse_hyprland_activewindow({"class": "", "title": "?"}))
+        self.assertIsNone(parse_hyprland_activewindow("not a window"))
+        self.assertIsNone(parse_hyprland_activewindow([]))
+
+    def test_ignores_an_invalid_pid(self) -> None:
+        window = parse_hyprland_activewindow({"class": "kitty", "pid": -1})
+        self.assertIsNotNone(window)
+        self.assertIsNone(window.pid)
+
+    def test_uses_the_process_name_when_the_class_is_missing(self) -> None:
+        with patch.object(linux_workspace, "process_name", return_value="hyprland-helper"):
+            window = parse_hyprland_activewindow({"title": "Hello", "pid": 7})
+        self.assertEqual(window.app_name, "hyprland-helper")
+
+
+class HyprlandReadTests(unittest.TestCase):
+    @staticmethod
+    def _run(stdout: str = "", returncode: int = 0):
+        def run(*args, **kwargs):
+            return subprocess.CompletedProcess(args=args[0], returncode=returncode, stdout=stdout, stderr="")
+
+        return run
+
+    def test_reads_json_from_hyprctl(self) -> None:
+        window, error = read_hyprland_window(self._run('{"class": "kitty", "title": "shell", "pid": 3}'))
+        self.assertIsNone(error)
+        self.assertEqual(window.app_name, "kitty")
+
+    def test_reports_a_failed_hyprctl(self) -> None:
+        window, error = read_hyprland_window(self._run(returncode=2))
+        self.assertIsNone(window)
+        self.assertIn("exited with 2", error)
+
+    def test_reports_unreadable_json(self) -> None:
+        window, error = read_hyprland_window(self._run("not json"))
+        self.assertIsNone(window)
+        self.assertIn("unreadable JSON", error)
+
+    def test_reports_a_missing_hyprctl(self) -> None:
+        def run(*args, **kwargs):
+            raise FileNotFoundError("hyprctl")
+
+        window, error = read_hyprland_window(run)
+        self.assertIsNone(window)
+        self.assertIn("unavailable", error)
+
+    def test_reports_no_active_window(self) -> None:
+        window, error = read_hyprland_window(self._run("{}"))
+        self.assertIsNone(window)
+        self.assertIn("no readable active window", error)
+
+
+class X11ParsingTests(unittest.TestCase):
+    def test_reads_the_class_not_the_instance(self) -> None:
+        self.assertEqual(parse_wm_class(b"Navigator\x00firefox\x00"), "firefox")
+
+    def test_accepts_a_single_wm_class_part(self) -> None:
+        self.assertEqual(parse_wm_class(b"kitty\x00"), "kitty")
+
+    def test_rejects_empty_wm_class(self) -> None:
+        self.assertIsNone(parse_wm_class(None))
+        self.assertIsNone(parse_wm_class(b"\x00\x00"))
+
+    def test_decodes_a_title(self) -> None:
+        self.assertEqual(parse_x11_text(b"Project Plan\x00"), "Project Plan")
+
+    def test_replaces_undecodable_title_bytes(self) -> None:
+        self.assertEqual(parse_x11_text(b"bad\xff\x00"), "bad\ufffd")
+
+    def test_rejects_empty_title(self) -> None:
+        self.assertIsNone(parse_x11_text(b"\x00"))
+        self.assertIsNone(parse_x11_text(None))
+
+
+class FakeX11Display:
+    root = 1
+
+    def __init__(self, active: list[int], texts: dict[str, bytes], pids: list[int]) -> None:
+        self.active = active
+        self.texts = texts
+        self.pids = pids
+        self.closed = False
+
+    def cardinals(self, window: int, name: str, count: int = 1) -> list[int]:
+        if name == "_NET_ACTIVE_WINDOW":
+            return self.active
+        if name == "_NET_WM_PID":
+            return self.pids
+        return []
+
+    def text(self, window: int, name: str) -> bytes | None:
+        return self.texts.get(name)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class X11ReadTests(unittest.TestCase):
+    def test_reads_the_active_window(self) -> None:
+        display = FakeX11Display(
+            [42],
+            {"WM_CLASS": b"Navigator\x00firefox\x00", "_NET_WM_NAME": b"Docs\x00"},
+            [1234],
+        )
+        window, error = read_x11_window(display)
+        self.assertIsNone(error)
+        self.assertEqual(window, LinuxWindow("firefox", "Docs", 1234, "x11-ewmh"))
+        self.assertFalse(display.closed)
+
+    def test_reports_no_active_window(self) -> None:
+        window, error = read_x11_window(FakeX11Display([], {}, []))
+        self.assertIsNone(window)
+        self.assertIn("no active window", error)
+
+    def test_falls_back_to_the_process_name(self) -> None:
+        display = FakeX11Display([42], {}, [99])
+        with patch.object(linux_workspace, "process_name", return_value="kitty"):
+            window, error = read_x11_window(display)
+        self.assertIsNone(error)
+        self.assertEqual(window.app_name, "kitty")
+
+    def test_reports_a_window_without_identity(self) -> None:
+        window, error = read_x11_window(FakeX11Display([42], {}, []))
+        self.assertIsNone(window)
+        self.assertIn("no readable app identity", error)
+
+
+class ProcessNameTests(unittest.TestCase):
+    def test_reads_the_current_process(self) -> None:
+        self.assertTrue(process_name(os.getpid()))
+
+    def test_rejects_missing_pids(self) -> None:
+        self.assertIsNone(process_name(None))
+        self.assertIsNone(process_name(0))
+        self.assertIsNone(process_name(-5))
+        self.assertIsNone(process_name(2**31))
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_an_unavailable_capture_stays_honest(self) -> None:
+        snapshot = build_snapshot(None, "2026-12-13T10:00:00+00:00", "No session.")
+        self.assertEqual(snapshot.app_name, "Unavailable")
+        self.assertEqual(snapshot.source, "unknown")
+        self.assertEqual(snapshot.frontmost_capture_source, "unavailable")
+        self.assertEqual(snapshot.frontmost_capture_error, "No session.")
+
+    def test_a_plain_app_window(self) -> None:
+        snapshot = build_snapshot(LinuxWindow("kitty", "shell", 1, "hyprland"), "2026-12-13T10:00:00+00:00")
+        self.assertEqual(snapshot.app_name, "kitty")
+        self.assertEqual(snapshot.source, "hyprland")
+        self.assertEqual(snapshot.frontmost_capture_source, "hyprland")
+        self.assertIsNone(snapshot.browser_name)
+        self.assertEqual(snapshot.browser_automation_status, "not_applicable")
+
+    def test_a_browser_window_is_named_but_has_no_page_context_yet(self) -> None:
+        snapshot = build_snapshot(LinuxWindow("firefox", "Docs", 1, "x11-ewmh"))
+        self.assertEqual(snapshot.browser_name, "Firefox")
+        self.assertEqual(snapshot.browser_automation_status, "unavailable")
+        self.assertIsNotNone(snapshot.browser_automation_error)
+
+
+class BrowserNameTests(unittest.TestCase):
+    def test_maps_known_browser_classes(self) -> None:
+        self.assertEqual(browser_display_name("firefox"), "Firefox")
+        self.assertEqual(browser_display_name("Brave-Browser"), "Brave")
+
+    def test_leaves_other_apps_alone(self) -> None:
+        self.assertIsNone(browser_display_name("org.gnome.Nautilus"))
+        self.assertIsNone(browser_display_name(None))
+
+
+class PlatformDispatchTests(unittest.TestCase):
+    def test_linux_uses_linux_capture(self) -> None:
+        sentinel = object()
+        with (
+            patch.object(platform_workspace.sys, "platform", "linux"),
+            patch("app.tracker.linux_workspace.current_snapshot", return_value=sentinel) as linux_capture,
+        ):
+            result = platform_workspace.current_snapshot(include_system_transient=False)
+        self.assertIs(result, sentinel)
+        linux_capture.assert_called_once_with(include_system_transient=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
