@@ -106,16 +106,34 @@ fn read_machine_memory_bytes() -> Option<u64> {
     }
     #[cfg(not(windows))]
     {
-        let output = Command::new("sysctl")
-            .arg("-n")
-            .arg("hw.memsize")
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
+        // Linux has no hw.memsize; MemTotal in /proc/meminfo is the same fact.
+        #[cfg(target_os = "linux")]
+        return parse_meminfo_total(&std::fs::read_to_string("/proc/meminfo").ok()?);
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let output = Command::new("sysctl")
+                .arg("-n")
+                .arg("hw.memsize")
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            parse_memsize(&String::from_utf8_lossy(&output.stdout))
         }
-        parse_memsize(&String::from_utf8_lossy(&output.stdout))
     }
+}
+
+fn parse_meminfo_total(text: &str) -> Option<u64> {
+    let kilobytes = text
+        .lines()
+        .find(|line| line.starts_with("MemTotal:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u64>()
+        .ok()?;
+    (kilobytes > 0).then(|| kilobytes * 1024)
 }
 
 fn parse_memsize(text: &str) -> Option<u64> {
@@ -137,6 +155,14 @@ mod tests {
         assert_eq!(parse_memsize("hw.memsize: 17179869184\n"), None);
         assert_eq!(parse_memsize("0\n"), None);
         assert_eq!(parse_memsize(""), None);
+    }
+
+    #[test]
+    fn parse_meminfo_total_reads_memtotal() {
+        let output = "MemTotal:       16316384 kB\nMemFree:         1234567 kB\n";
+        assert_eq!(parse_meminfo_total(output), Some(16_316_384 * 1024));
+        assert_eq!(parse_meminfo_total("MemTotal: 0 kB\n"), None);
+        assert_eq!(parse_meminfo_total("MemFree: 1 kB\n"), None);
     }
 
     #[test]
