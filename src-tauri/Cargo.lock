@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "drifty"
-version = "1.25.6"
+version = "1.25.7"
 dependencies = [
  "base64 0.22.1",
  "block2",

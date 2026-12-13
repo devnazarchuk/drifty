@@ -1,6 +1,6 @@
 {
   "name": "@drifty/desktop",
-  "version": "1.25.6",
+  "version": "1.25.7",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -12,8 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@drifty/charts": "1.25.6",
-    "@drifty/domain": "1.25.6",
+    "@drifty/charts": "1.25.7",
+    "@drifty/domain": "1.25.7",
     "@sentry/react": "^10.64.0",
     "@supabase/sentry-js-integration": "^0.3.0",
     "@supabase/supabase-js": "^2.105.0",

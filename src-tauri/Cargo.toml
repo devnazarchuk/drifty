@@ -1,6 +1,6 @@
 [package]
 name = "drifty"
-version = "1.25.6"
+version = "1.25.7"
 description = "Tauri 2 time-tracking shell for Drifty"
 authors = ["EdgeThink"]
 edition = "2021"
