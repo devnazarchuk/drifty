@@ -25,6 +25,9 @@ zeroize = "1.8.2"
 close_fds = "0.3.2"
 keyring = { version = "3", features = ["apple-native"], optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"], optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

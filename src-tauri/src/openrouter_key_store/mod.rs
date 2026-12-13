@@ -15,3 +15,8 @@ pub use macos::{clear_api_key, load_api_key, recover_api_key, save_api_key};
 mod windows;
 #[cfg(windows)]
 pub use windows::{clear_api_key, load_api_key, recover_api_key, save_api_key};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{clear_api_key, load_api_key, recover_api_key, save_api_key};

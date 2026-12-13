@@ -28,7 +28,7 @@ impl ProfileKeyProvider for SuppliedKey {
 
 #[cfg(all(
     feature = "native-key-store",
-    any(target_os = "macos", target_os = "windows")
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 mod native {
     #[cfg(target_os = "windows")]
@@ -36,9 +36,9 @@ mod native {
     use super::*;
     use ring::rand::{SecureRandom, SystemRandom};
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     struct OsEntry(keyring::Entry);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     impl OsEntry {
         fn new(service: &str, account: &str) -> Result<Self, Error> {
             keyring::Entry::new(service, account)
@@ -46,25 +46,36 @@ mod native {
                 .map_err(|_| Error::Storage)
         }
         fn get_secret(&self) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
-            match interaction::run(false, || self.0.get_secret()).map_err(|_| Error::Storage)? {
+            match self.run(false, || self.0.get_secret())? {
                 Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
                 Err(keyring::Error::NoEntry) => Ok(None),
                 Err(_) => Err(Error::Storage),
             }
         }
         fn set_secret(&self, secret: &[u8]) -> Result<(), Error> {
-            interaction::run(false, || self.0.set_secret(secret))
-                .map_err(|_| Error::Storage)?
+            self.run(false, || self.0.set_secret(secret))?
                 .map_err(|_| Error::Storage)
         }
         #[cfg(test)]
         fn delete_credential(&self) -> Result<(), Error> {
-            match interaction::run(false, || self.0.delete_credential())
-                .map_err(|_| Error::Storage)?
-            {
+            match self.run(false, || self.0.delete_credential())? {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(_) => Err(Error::Storage),
             }
+        }
+
+        /// The macOS keychain ignores per-query UI flags: its switch is
+        /// process-wide, so every native credential operation shares one lock.
+        /// A Linux Secret Service prompt belongs to the desktop keyring and
+        /// needs no serialization here.
+        #[cfg(target_os = "macos")]
+        fn run<T>(&self, allow: bool, operation: impl FnOnce() -> T) -> Result<T, Error> {
+            interaction::run(allow, operation).map_err(|_| Error::Storage)
+        }
+
+        #[cfg(target_os = "linux")]
+        fn run<T>(&self, _allow: bool, operation: impl FnOnce() -> T) -> Result<T, Error> {
+            Ok(operation())
         }
     }
 
@@ -217,6 +228,6 @@ mod native {
 
 #[cfg(all(
     feature = "native-key-store",
-    any(target_os = "macos", target_os = "windows")
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 pub use native::NativeProfileKeys;

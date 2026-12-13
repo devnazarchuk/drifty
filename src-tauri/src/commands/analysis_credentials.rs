@@ -75,7 +75,7 @@ fn recover(service: &str, value: Option<&str>) -> Result<Option<String>, String>
     crate::provider_keychain::access(service, "desktop", value, true)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn recover(service: &str, value: Option<&str>) -> Result<Option<String>, String> {
     if let Some(value) = value {
         save(service, value.trim())?;
@@ -83,7 +83,7 @@ fn recover(service: &str, value: Option<&str>) -> Result<Option<String>, String>
     load(service)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn load(service: &str) -> Result<Option<String>, String> {
     use keyring::{Entry, Error};
     let entry = Entry::new(service, "desktop").map_err(|_| "open")?;
@@ -94,7 +94,7 @@ fn load(service: &str) -> Result<Option<String>, String> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn save(service: &str, value: &str) -> Result<(), String> {
     use keyring::{Entry, Error};
     let entry = Entry::new(service, "desktop").map_err(|_| "open")?;
