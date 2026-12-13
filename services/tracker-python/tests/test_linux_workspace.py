@@ -217,7 +217,7 @@ class SnapshotTests(unittest.TestCase):
 class BrowserNameTests(unittest.TestCase):
     def test_maps_known_browser_classes(self) -> None:
         self.assertEqual(browser_display_name("firefox"), "Firefox")
-        self.assertEqual(browser_display_name("Brave-Browser"), "Brave")
+        self.assertEqual(browser_display_name("Brave-Browser"), "Brave Browser")
 
     def test_leaves_other_apps_alone(self) -> None:
         self.assertIsNone(browser_display_name("org.gnome.Nautilus"))

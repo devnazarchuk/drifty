@@ -214,10 +214,15 @@ class BrowserHistoryTests(unittest.TestCase):
         self.assertFalse(is_firefox_family_browser("Whale"))
 
     def test_new_browsers_are_supported_apps(self) -> None:
+        on_linux = sys.platform.startswith("linux")
         for app_name in ("Whale", "Vivaldi", "Opera", "Zen", "Floorp", "Comet", "LibreWolf", "Waterfox"):
+            if on_linux and app_name == "Comet":
+                # Comet ships for macOS and Windows; the Linux table has no root.
+                self.assertFalse(is_browser_history_supported_app(app_name), app_name)
+                continue
             self.assertTrue(is_browser_history_supported_app(app_name), app_name)
         # The implemented Dia profile root belongs to the macOS table.
-        self.assertEqual(is_browser_history_supported_app("Dia"), sys.platform != "win32")
+        self.assertEqual(is_browser_history_supported_app("Dia"), sys.platform not in ("win32", "linux"))
         # The Safari family keeps its own live path; its history is read only by the import.
         self.assertFalse(is_browser_history_supported_app("Safari"))
         self.assertFalse(is_browser_history_supported_app("Safari Technology Preview"))

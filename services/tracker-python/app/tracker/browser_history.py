@@ -76,6 +76,10 @@ def _platform_browser_roots() -> dict[str, Path]:
         from app.tracker.windows_browser_history import windows_browser_roots
 
         return windows_browser_roots()
+    if sys.platform.startswith("linux"):
+        from app.tracker.linux_browser_history import linux_browser_roots
+
+        return linux_browser_roots()
     return dict(_MACOS_BROWSER_ROOTS)
 
 
