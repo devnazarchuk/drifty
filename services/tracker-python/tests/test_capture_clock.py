@@ -932,5 +932,28 @@ _retry_pending_input_cleanup(x, x.capture_timeline)
         self.assertEqual(len(self.db.capture_timeline.floors), 1)
 
 
+class ContinuityClockTests(unittest.TestCase):
+    def test_linux_uses_the_suspend_inclusive_clock(self) -> None:
+        with (
+            patch.object(main.sys, "platform", "linux"),
+            patch.object(main.time, "CLOCK_BOOTTIME", 7, create=True),
+            patch.object(main.time, "clock_gettime", return_value=123.5) as clock,
+        ):
+            self.assertEqual(main._mac_capture_continuity_tick(), 123.5)
+        clock.assert_called_once_with(7)
+
+    def test_other_platforms_have_no_continuity_clock(self) -> None:
+        with patch.object(main.sys, "platform", "win32"):
+            self.assertIsNone(main._mac_capture_continuity_tick())
+
+    def test_a_failing_clock_reads_as_unavailable(self) -> None:
+        with (
+            patch.object(main.sys, "platform", "linux"),
+            patch.object(main.time, "CLOCK_BOOTTIME", 7, create=True),
+            patch.object(main.time, "clock_gettime", side_effect=OSError("nope")),
+        ):
+            self.assertIsNone(main._mac_capture_continuity_tick())
+
+
 if __name__ == "__main__":
     unittest.main()

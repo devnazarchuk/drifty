@@ -2846,18 +2846,25 @@ _CAPTURE_POLICY_GAP: dict[str, bool] = {"pending": False}
 
 
 def _mac_capture_continuity_tick() -> float | None:
-    if sys.platform != "darwin":
+    """A clock that keeps counting through system sleep, where one exists.
+
+    Named for its first user, macOS, where Python's ordinary monotonic clock
+    stops during sleep. Linux has the same problem: CLOCK_MONOTONIC excludes
+    suspend, but CLOCK_BOOTTIME includes it, so a resumed machine records an
+    honest gap instead of crediting the sleep window to the last app.
+    """
+    if sys.platform == "darwin":
+        clock_id = getattr(time, "CLOCK_MONOTONIC_RAW", None)
+    elif sys.platform.startswith("linux"):
+        clock_id = getattr(time, "CLOCK_BOOTTIME", None)
+    else:
         return None
-    # Python's ordinary monotonic clock on macOS stops during system sleep.
-    # Use a separate sleep-inclusive clock for gaps, leaving input timing and
-    # duration rounding on their existing awake clock.
-    clock_id = getattr(time, "CLOCK_MONOTONIC_RAW", None)
-    if clock_id is not None:
-        try:
-            return time.clock_gettime(clock_id)
-        except OSError:
-            pass
-    return None
+    if clock_id is None:
+        return None
+    try:
+        return time.clock_gettime(clock_id)
+    except OSError:
+        return None
 
 
 def _capture_health(db) -> CaptureHealthPublisher | None:
