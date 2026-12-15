@@ -290,6 +290,52 @@ pub struct CompanionVisibilityActionPayload {
     pub action: String,
 }
 
+/// Current window position in physical coordinates, authored on Linux
+/// layer surfaces.
+fn window_outer_position_physical(
+    window: &tauri::WebviewWindow,
+) -> Result<tauri::PhysicalPosition<i32>, String> {
+    #[cfg(target_os = "linux")]
+    if super::aux_layer_shell::is_configured(window.label()) {
+        if let Some(position) = super::aux_layer_shell::authored_position(window) {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            return Ok(position.to_physical::<i32>(scale));
+        }
+    }
+    window.outer_position().map_err(|error| error.to_string())
+}
+
+/// Current window position in logical coordinates. Layer surfaces do not
+/// report xdg geometry, so Linux reads the authored position instead.
+fn window_outer_position_logical(
+    window: &tauri::WebviewWindow,
+    scale: f64,
+) -> Result<tauri::LogicalPosition<f64>, String> {
+    #[cfg(target_os = "linux")]
+    if super::aux_layer_shell::is_configured(window.label()) {
+        if let Some(position) = super::aux_layer_shell::authored_position(window) {
+            return Ok(position);
+        }
+    }
+    window
+        .outer_position()
+        .map(|position| position.to_logical::<f64>(scale))
+        .map_err(|error| error.to_string())
+}
+
+/// Move a watcher/companion window, through layer margins when the surface
+/// is layer-managed on Linux.
+fn set_window_position(
+    window: &tauri::WebviewWindow,
+    position: tauri::LogicalPosition<f64>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if super::aux_layer_shell::is_configured(window.label()) {
+        return super::aux_layer_shell::set_position(window, position);
+    }
+    window.set_position(position).map_err(|error| error.to_string())
+}
+
 pub fn setup_watcher_window(app: &tauri::App) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(
         app,
@@ -316,6 +362,8 @@ pub fn setup_watcher_window(app: &tauri::App) -> tauri::Result<()> {
 
     #[cfg(target_os = "windows")]
     configure_windows_overlay(&window, WindowsOverlayInputMode::Passive)?;
+    #[cfg(target_os = "linux")]
+    super::aux_layer_shell::configure(&window, "drifty-watcher")?;
     #[cfg(not(target_os = "windows"))]
     window.set_ignore_cursor_events(true)?;
     Ok(())
@@ -822,7 +870,7 @@ fn companion_cursor_over_capsule(app: AppHandle) -> bool {
     };
     let (Ok(cursor), Ok(position), Ok(size), Ok(scale)) = (
         app.cursor_position(),
-        window.outer_position(),
+        window_outer_position_physical(&window),
         window.outer_size(),
         window.scale_factor(),
     ) else {
@@ -937,7 +985,7 @@ pub fn watcher_peek_cursor_inside(app: AppHandle) -> bool {
         && matches!(
             (
                 app.cursor_position(),
-                window.outer_position(),
+                window_outer_position_physical(&window),
                 window.outer_size(),
             ),
             (Ok(cursor), Ok(position), Ok(size)) if is_cursor_inside_watcher_rect(cursor, (position, size))
@@ -1074,9 +1122,7 @@ fn position_watcher_window(app: &AppHandle, payload: &Value) -> Result<(), Strin
         calculate_watcher_window_position(position.x, position.y, size.width, size.height)
     };
 
-    window
-        .set_position(watcher_position)
-        .map_err(|error| error.to_string())
+    set_window_position(&window, watcher_position)
 }
 
 fn resize_watcher_window(app: &AppHandle, payload: &Value) -> Result<(), String> {
@@ -1166,10 +1212,7 @@ fn resolve_companion_pill_horizontal_anchor(
     let scale = monitor.scale_factor();
     let screen_position = monitor.position().to_logical::<f64>(scale);
     let screen_size = monitor.size().to_logical::<f64>(scale);
-    let outer = window
-        .outer_position()
-        .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
+    let outer = window_outer_position_logical(&window, scale)?;
     let (gutter_x, _) = companion_pill_gutter(current_state);
     let (capsule_width, _) = companion_pill_capsule_size(current_state)?;
     let (target_capsule_width, _) = companion_pill_capsule_size(target_state)?;
@@ -1201,10 +1244,7 @@ fn resolve_companion_pill_vertical_anchor(
     let screen_position = monitor.position().to_logical::<f64>(scale);
     let screen_size = monitor.size().to_logical::<f64>(scale);
     let work_position = monitor.work_area().position.to_logical::<f64>(scale);
-    let outer = window
-        .outer_position()
-        .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
+    let outer = window_outer_position_logical(&window, scale)?;
     let (_, gutter_y) = companion_pill_gutter(current_state);
     let (_, capsule_height) = companion_pill_capsule_size(current_state)?;
     let (_, target_capsule_height) = companion_pill_capsule_size(target_state)?;
@@ -1349,10 +1389,7 @@ fn resize_companion_pill_window_anchored(
         let work_area = monitor.work_area();
         let work_position = work_area.position.to_logical::<f64>(scale_factor);
         let work_size = work_area.size.to_logical::<f64>(scale_factor);
-        let old_position = window
-            .outer_position()
-            .map_err(|error| error.to_string())?
-            .to_logical::<f64>(scale_factor);
+        let old_position = window_outer_position_logical(&window, scale_factor)?;
         let work_right = work_position.x + work_size.width;
         let work_bottom = work_position.y + work_size.height;
         let (old_gutter_x, _) = companion_pill_gutter(previous_state);
@@ -1397,9 +1434,7 @@ fn resize_companion_pill_window_anchored(
         );
         emit_companion_panel_transition(&window, state, "started", horizontal);
         resize_companion_pill_window(&window, state)?;
-        window
-            .set_position(LogicalPosition::new(clamped_x.round(), clamped_y.round()))
-            .map_err(|error| error.to_string())?;
+        set_window_position(&window, LogicalPosition::new(clamped_x.round(), clamped_y.round()))?;
         emit_companion_panel_transition(&window, state, "completed", horizontal);
         Ok(())
     }
@@ -1418,9 +1453,7 @@ fn position_companion_pill_default(app: &AppHandle) -> Result<(), String> {
     let size = work_area.size.to_logical::<f64>(scale_factor);
     let target = calculate_companion_pill_default_position(position.x, position.y, size.width);
     reset_companion_panel_vertical_center();
-    window
-        .set_position(target)
-        .map_err(|error| error.to_string())
+    set_window_position(&window, target)
 }
 
 fn position_companion_pill_under_menu_bar(
@@ -1504,9 +1537,7 @@ fn position_companion_pill_under_menu_bar(
         CompanionVerticalAnchor::Top
     });
     reset_companion_panel_vertical_center();
-    window
-        .set_position(target.window_position)
-        .map_err(|error| error.to_string())?;
+    set_window_position(&window, target.window_position)?;
     Ok(MenuBarCardAnchor {
         anchor_x: target.anchor_x,
         opens_upward: target.opens_upward,
@@ -1699,10 +1730,7 @@ fn clamp_companion_to_screen_now(app: &AppHandle) -> Result<(), String> {
     let screen_position = monitor.position().to_logical::<f64>(scale);
     let screen_size = monitor.size().to_logical::<f64>(scale);
     let work_area_position = monitor.work_area().position.to_logical::<f64>(scale);
-    let outer = window
-        .outer_position()
-        .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
+    let outer = window_outer_position_logical(&window, scale)?;
 
     let state = companion_pill_state();
     let (gutter_x, gutter_y) = companion_pill_gutter(&state);

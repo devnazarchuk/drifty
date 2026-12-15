@@ -29,6 +29,8 @@ mod pet_drop;
 mod pet_drop_windows;
 mod pet_hit_region;
 #[cfg(target_os = "linux")]
+mod aux_layer_shell;
+#[cfg(target_os = "linux")]
 mod pet_layer_shell;
 mod pet_mode;
 mod pet_mode_startup;

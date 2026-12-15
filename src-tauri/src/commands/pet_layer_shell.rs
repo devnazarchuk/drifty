@@ -78,7 +78,7 @@ pub(super) fn configure_pet_window(window: &WebviewWindow) -> tauri::Result<()> 
 /// attached: removing or hiding it here leaves the layer surface unmapped on
 /// Hyprland, and showing the window show_all()s children back to visible.
 /// Opacity keeps the widget allocated exactly as created but renders nothing.
-fn make_menubar_transparent(widget: &gtk::Widget) {
+pub(super) fn make_menubar_transparent(widget: &gtk::Widget) {
     if let Some(menu_bar) = widget.downcast_ref::<gtk::MenuBar>() {
         menu_bar.set_opacity(0.0);
         return;

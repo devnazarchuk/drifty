@@ -759,7 +759,12 @@ pub fn configure_companion_panel(_app: &AppHandle, window: &WebviewWindow) -> ta
     configure_windows_overlay(window, WindowsOverlayInputMode::Interactive)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn configure_companion_panel(_app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    super::aux_layer_shell::configure(window, "drifty-companion")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn configure_companion_panel(_app: &AppHandle, _window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
@@ -953,6 +958,22 @@ pub fn move_companion_panel_by(
     delta_x: f64,
     delta_y_from_top: f64,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if super::aux_layer_shell::is_configured(window.label()) {
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        let current = super::aux_layer_shell::authored_position(window)
+            .or_else(|| {
+                window
+                    .outer_position()
+                    .ok()
+                    .map(|position| position.to_logical::<f64>(scale))
+            })
+            .ok_or_else(|| "companion pill position is unavailable".to_string())?;
+        return super::aux_layer_shell::set_position(
+            window,
+            tauri::LogicalPosition::new(current.x + delta_x, current.y + delta_y_from_top),
+        );
+    }
     let position = window.outer_position().map_err(|error| error.to_string())?;
     window
         .set_position(tauri::PhysicalPosition::new(
