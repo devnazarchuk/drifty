@@ -59,4 +59,34 @@ describe("automatic close current YouTube address", () => {
     const stored = { ...segment, siteUrl: "https://www.youtube.com/watch?v=VideoABC123", youtubeIsShorts: false };
     expect(target({ ...current, siteUrl: "https://www.youtube.com/watch?v=OtherVideo", youtubeIsShorts: false }, stored)?.siteUrl).toBe(stored.siteUrl);
   });
+
+  it("names youtube.com for a title-only capture with no captured domain", () => {
+    const stored: ActivitySegment = {
+      ...segment,
+      appName: "zen",
+      bundleId: null,
+      browserName: "Zen",
+      siteDomain: null,
+      siteUrl: null,
+      source: "hyprland",
+      platform: "linux",
+      windowTitle: "Some video - YouTube — Zen Browser",
+    };
+    expect(buildExtremeNudgeTarget(stored).siteDomain).toBe("youtube.com");
+  });
+
+  it("names music.youtube.com for a YouTube Music title-only capture", () => {
+    const stored: ActivitySegment = {
+      ...segment,
+      siteDomain: null,
+      siteUrl: null,
+      windowTitle: "A song - YouTube Music - Brave",
+    };
+    expect(buildExtremeNudgeTarget(stored).siteDomain).toBe("music.youtube.com");
+  });
+
+  it("leaves a title-only non-YouTube capture without a domain", () => {
+    const stored: ActivitySegment = { ...segment, siteDomain: null, siteUrl: null, windowTitle: "Docs - Brave" };
+    expect(buildExtremeNudgeTarget(stored).siteDomain).toBeNull();
+  });
 });

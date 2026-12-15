@@ -121,10 +121,37 @@ export function classifyYouTubeActivityWithBasis(
 export function classifyYouTubeWindowTitle(segment: ActivitySegment): ActivityClassification | null {
   if (normalizeYouTubeSite(segment.siteDomain)) return null;
 
-  const titleParts = normalizeText(segment.windowTitle).split(" - ").map((part) => part.trim());
+  const titleParts = youTubeWindowTitleParts(segment.windowTitle);
   if (hasYouTubeWindowTitleSiteSuffix(titleParts, "youtube music")) return { category: "music", productivity: "neutral" };
   if (hasYouTubeWindowTitleSiteSuffix(titleParts, "youtube")) return { category: "entertainment", productivity: "drift" };
   return null;
+}
+
+/**
+ * The site a close action may act on for this segment. Title-only captures
+ * (no browser extension or history match) carry no domain, but the YouTube
+ * window-title suffix is strong site evidence, so name the site it proves.
+ * Native close adapters re-verify the front page before acting.
+ */
+export function youTubeSiteDomainFromWindowTitle(
+  segment: Pick<ActivitySegment, "siteDomain" | "windowTitle">,
+): string | null {
+  const domain = segment.siteDomain?.trim();
+  if (domain) return domain;
+
+  const titleParts = youTubeWindowTitleParts(segment.windowTitle);
+  if (hasYouTubeWindowTitleSiteSuffix(titleParts, "youtube music")) return "music.youtube.com";
+  if (hasYouTubeWindowTitleSiteSuffix(titleParts, "youtube")) return "youtube.com";
+  return null;
+}
+
+// Chromium-style titles separate parts with " - "; Firefox-family titles use
+// an em dash before the browser name ("Video - YouTube — Zen Browser").
+function youTubeWindowTitleParts(windowTitle?: string | null): string[] {
+  return normalizeText(windowTitle)
+    .split(/\s[-—]\s/)
+    .map((part) => part.trim())
+    .filter(Boolean);
 }
 
 export function isYouTubeSite(site: string): boolean {
@@ -269,11 +296,19 @@ const BROWSER_WINDOW_TITLE_SUFFIXES = new Set([
   "chrome",
   "chromium",
   "firefox",
+  "floorp",
   "google chrome",
   "google chrome canary",
+  "librewolf",
   "microsoft edge",
   "mozilla firefox",
+  "opera",
   "safari",
+  "vivaldi",
+  "waterfox",
+  "whale",
+  "zen",
+  "zen browser",
 ]);
 
 const YOUTUBE_PLAYBACK_STATUS_PARTS = new Set([

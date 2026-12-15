@@ -1,4 +1,4 @@
-import { isHistoricalImportSegment } from "@drifty/domain";
+import { isHistoricalImportSegment, youTubeSiteDomainFromWindowTitle } from "@drifty/domain";
 import { isPetModeCoat, PET_MODE_DEFAULT_COAT, type PetModeCoat } from "./petModeCoats";
 import type { ActivitySegment, ProductivityLabel } from "@drifty/domain";
 import type { WatcherSnapshot } from "../companion/watcherData";
@@ -892,7 +892,7 @@ type PetModePreviewSegment = Pick<
 
 type PetModeLabBrowserSegment = PetModePreviewSegment & Pick<
   ActivitySegment,
-  "bundleId" | "siteDomain" | "siteUrl"
+  "bundleId" | "siteDomain" | "siteUrl" | "windowTitle"
 >;
 
 export function buildPetModePreviewInterventionTarget(
@@ -951,7 +951,7 @@ export function buildPetModeLabBrowserTabTarget(
     appName: latestBrowser.appName,
     browserName: latestBrowser.browserName,
     browserIdentity: latestBrowser.bundleId,
-    siteDomain: latestBrowser.siteDomain,
+    siteDomain: youTubeSiteDomainFromWindowTitle(latestBrowser),
     siteUrl: latestBrowser.siteUrl,
     labTarget: "browser_tab_x",
   });

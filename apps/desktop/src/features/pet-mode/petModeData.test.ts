@@ -406,6 +406,7 @@ describe("petModeData", () => {
         bundleId: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
         siteDomain: "example.com",
         siteUrl: "https://example.com/drift",
+        windowTitle: "Drift page - Google Chrome",
         deviceId: null,
         source: "nsworkspace",
       },
@@ -424,6 +425,29 @@ describe("petModeData", () => {
       appName: "Drifty",
       browserName: null,
       labTarget: "drifty_window_x",
+    });
+  });
+
+  it("names youtube.com for a title-only Lab browser segment", () => {
+    const browser = buildPetModeLabBrowserTabTarget([
+      {
+        id: "zen-live",
+        endedAt: "2026-08-03T10:09:00.000Z",
+        appName: "zen",
+        browserName: "Zen",
+        bundleId: null,
+        siteDomain: null,
+        siteUrl: null,
+        windowTitle: "Some video - YouTube — Zen Browser",
+        deviceId: null,
+        source: "hyprland",
+      },
+    ]);
+
+    expect(browser).toMatchObject({
+      browserName: "Zen",
+      siteDomain: "youtube.com",
+      labTarget: "browser_tab_x",
     });
   });
 

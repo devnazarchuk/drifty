@@ -1256,6 +1256,15 @@ describe('domain helpers', () => {
       windowTitle: '플레이리스트 - YouTube Music - Chrome - Alex',
     })).toMatchObject({ category: 'music', productivity: 'neutral', surface: 'browser', source: 'youtube' });
 
+    // Firefox-family titles separate the browser name with an em dash.
+    expect(classifyActivityDetailed({
+      ...segments[0],
+      appName: 'zen',
+      browserName: 'Zen',
+      siteDomain: null,
+      windowTitle: 'Some video - YouTube — Zen Browser',
+    })).toMatchObject({ category: 'entertainment', productivity: 'drift', surface: 'browser', source: 'youtube', confidence: 0.7 });
+
     expect(classifyActivityDetailed({
       ...segments[0],
       appName: 'Google Chrome',

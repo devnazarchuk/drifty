@@ -7388,13 +7388,14 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
         }
         if (petModeActive) {
           petInterventionId = `${alertKey}:pet:${crypto.randomUUID()}`;
+          const closeTarget = buildExtremeNudgeTarget(segment, { confirmedCurrentSnapshot });
           const intervention = await playNativePetModeIntervention(buildPetModeInterventionTarget({
             id: petInterventionId,
             appName: segment.appName,
             browserName: segment.browserName,
             browserIdentity: segment.bundleId,
-            siteDomain: segment.siteDomain,
-            siteUrl: buildExtremeNudgeTarget(segment, { confirmedCurrentSnapshot }).siteUrl,
+            siteDomain: closeTarget.siteDomain,
+            siteUrl: closeTarget.siteUrl,
           }));
           petWasIntercepted = intervention.outcome === "user_intercepted";
           petPressedClose = intervention.outcome === "contacted";

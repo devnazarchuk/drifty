@@ -1,4 +1,4 @@
-import { isYouTubeSite } from "@drifty/domain";
+import { isYouTubeSite, youTubeSiteDomainFromWindowTitle } from "@drifty/domain";
 import type { ActivitySegment, CurrentActivitySnapshot } from "@drifty/domain";
 import type { DriftAlarmCorrectionStatus, DriftAlarmFocusTarget } from "./driftAlarmEvent";
 import type { ExtremeNudgeTarget } from "./driftAlarmBridge";
@@ -31,7 +31,7 @@ export function buildExtremeNudgeTarget(segment: ActivitySegment, options: Extre
     appName: segment.appName.trim() || "Unknown app",
     bundleId: segment.bundleId?.trim() || null,
     browserName: segment.browserName?.trim() || null,
-    siteDomain: segment.siteDomain?.trim() || null,
+    siteDomain: youTubeSiteDomainFromWindowTitle(segment),
     siteUrl: currentYouTubeTargetUrl(segment, options.confirmedCurrentSnapshot),
     forceChromiumAxTabClose: options.forceChromiumAxTabClose ?? false,
   };
