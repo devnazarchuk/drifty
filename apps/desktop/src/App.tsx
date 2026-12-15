@@ -10757,11 +10757,15 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
           return;
         }
 
+        // Freeze the range end at pass start. A sliding end makes completion
+        // unreachable while the user keeps generating new segments: the
+        // backlog can never read zero against a moving target.
+        const rangeEnd = new Date().toISOString();
         const summary = await runAutoAiClassificationBatch({
           forceBacklogBatch: true,
           query: {
             start: unavailableSince,
-            end: new Date().toISOString(),
+            end: rangeEnd,
           },
           analyticsRange: "recent",
         });
@@ -10773,7 +10777,7 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
           // this device intentionally classifies local-origin rows only.
           const remainingCandidates = await trackerClient.getUnclassifiedSegments({
             start: unavailableSince,
-            end: new Date().toISOString(),
+            end: rangeEnd,
             limit: 1,
           });
           if (cancelled || currentClassificationAvailabilityStateRef.current !== "ready") return;
