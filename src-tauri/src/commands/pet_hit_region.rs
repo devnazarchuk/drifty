@@ -764,8 +764,16 @@ fn set_macos_window_interactive(window: &objc2_app_kit::NSWindow, interactive: b
     window.setIgnoresMouseEvents(!interactive);
 }
 
+/// Canonical-pixel dilation so the whole visible body (tail, hat, fringe
+/// poses the published spans lag behind) stays grabbable. The published
+/// spans track the sprite body only, and a shape that matches them exactly
+/// leaves parts of the cat unclickable.
+#[cfg(target_os = "linux")]
+const LINUX_SHAPE_DILATION: f64 = 10.0;
+
 /// Map canonical hit spans to physical window rectangles for the GDK input
-/// shape. Mirrors `hit_test_physical`'s mapping in reverse.
+/// shape. Mirrors `hit_test_physical`'s mapping in reverse, dilated so any
+/// part of the visible body can be grabbed or petted, not just span pixels.
 #[cfg(target_os = "linux")]
 fn linux_shape_rectangles(
     spans: &[u16],
@@ -788,10 +796,14 @@ fn linux_shape_rectangles(
             } else {
                 (f64::from(span[1]), f64::from(span[2]))
             };
+            let start = (start - LINUX_SHAPE_DILATION).max(0.0);
+            let end = (end + LINUX_SHAPE_DILATION).min(BASE_WIDTH);
+            let row_start = (row - LINUX_SHAPE_DILATION).max(0.0);
+            let row_end = (row + 1.0 + LINUX_SHAPE_DILATION).min(BASE_HEIGHT);
             let x = (left + start / BASE_WIDTH * scene_width).floor();
             let x_end = (left + end / BASE_WIDTH * scene_width).ceil();
-            let y = (top + row / BASE_HEIGHT * scene_height).floor();
-            let y_end = (top + (row + 1.0) / BASE_HEIGHT * scene_height).ceil();
+            let y = (top + row_start / BASE_HEIGHT * scene_height).floor();
+            let y_end = (top + row_end / BASE_HEIGHT * scene_height).ceil();
             let (width, height) = (x_end - x, y_end - y);
             (width > 0.0 && height > 0.0).then(|| {
                 gtk::cairo::RectangleInt::new(x as i32, y as i32, width as i32, height as i32)
@@ -1217,10 +1229,10 @@ mod tests {
     fn linux_shape_rectangles_map_canonical_spans_to_window_pixels() {
         let rects = linux_shape_rectangles(&[99, 72, 144], false, (10.0, 20.0, 288.0, 198.0));
         assert_eq!(rects.len(), 1);
-        assert_eq!((rects[0].x(), rects[0].y(), rects[0].width(), rects[0].height()), (82, 119, 72, 1));
+        assert_eq!((rects[0].x(), rects[0].y(), rects[0].width(), rects[0].height()), (72, 109, 92, 21));
 
         let mirrored = linux_shape_rectangles(&[99, 72, 144], true, (10.0, 20.0, 288.0, 198.0));
-        assert_eq!((mirrored[0].x(), mirrored[0].width()), (154, 72));
+        assert_eq!((mirrored[0].x(), mirrored[0].width()), (144, 92));
 
         assert!(linux_shape_rectangles(&[], false, (0.0, 0.0, 288.0, 198.0)).is_empty());
     }
