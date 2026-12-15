@@ -24,7 +24,7 @@ mod windows_qa_tests;
 #[cfg(target_os = "macos")]
 pub(in crate::commands) use macos_native_ax::NativeAxCloseHotspot;
 #[cfg(target_os = "linux")]
-pub(in crate::commands) use linux::{find_target_window, LinuxWindow};
+pub(in crate::commands) use linux::{active_window_is_fullscreen, find_target_window, LinuxWindow};
 pub(super) use matching::{normalized_site_domain, site_domain_from_url};
 
 /// Browsers whose automatic close drives the AX selected tab directly instead

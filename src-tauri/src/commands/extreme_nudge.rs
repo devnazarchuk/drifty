@@ -36,7 +36,10 @@ pub(in crate::commands) fn should_skip_windows_pet_approach(
 #[cfg(target_os = "macos")]
 pub(in crate::commands) use browser_tabs::NativeAxCloseHotspot;
 #[cfg(target_os = "linux")]
-pub(in crate::commands) use browser_tabs::{find_target_window as find_linux_target_window, LinuxWindow as LinuxTargetWindow};
+pub(in crate::commands) use browser_tabs::{
+    active_window_is_fullscreen as linux_active_window_is_fullscreen,
+    find_target_window as find_linux_target_window, LinuxWindow as LinuxTargetWindow,
+};
 #[cfg(test)]
 mod qa_tests;
 #[cfg(target_os = "windows")]

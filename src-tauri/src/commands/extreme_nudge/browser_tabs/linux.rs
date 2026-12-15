@@ -25,6 +25,8 @@ pub(in crate::commands) struct LinuxWindow {
     pub at: [i32; 2],
     #[serde(default)]
     pub size: [i32; 2],
+    #[serde(default)]
+    pub fullscreen: i64,
 }
 
 pub(super) fn is_supported_linux_browser(app_name: &str) -> bool {
@@ -92,6 +94,11 @@ fn run_hyprctl_json(args: &[&str]) -> Result<serde_json::Value, String> {
 fn hyprland_windows() -> Result<Vec<LinuxWindow>, String> {
     let value = run_hyprctl_json(&["-j", "clients"])?;
     serde_json::from_value(value).map_err(|_| "hyprctl clients had an unexpected shape".to_string())
+}
+
+/// Whether the frontmost Hyprland window is fullscreen, when it can be read.
+pub(in crate::commands) fn active_window_is_fullscreen() -> Option<bool> {
+    hyprland_active_window().ok().flatten().map(|window| window.fullscreen != 0)
 }
 
 fn hyprland_active_window() -> Result<Option<LinuxWindow>, String> {
@@ -189,6 +196,7 @@ mod tests {
             title: title.to_string(),
             at: [0, 0],
             size: [800, 600],
+            fullscreen: 0,
         }
     }
 

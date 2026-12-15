@@ -264,6 +264,7 @@ pub fn refresh_pet_hit_region_for_window(window: &WebviewWindow) -> Result<(), S
         // 0,0), so interactivity cannot be polled. The window instead keeps
         // a cursor-shaped input region covering exactly the cat body spans;
         // everything transparent passes through to the window below.
+        super::pet_layer_shell::sync_surface_layer(window);
         let result = apply_linux_input_shape(window, hit_region_has_spans());
         if result.is_ok() {
             HIT_REGION_NATIVE_REFRESH_PENDING.store(false, Ordering::Release);
