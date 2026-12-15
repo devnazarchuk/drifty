@@ -691,7 +691,8 @@ pub(super) fn capture_pet_panel_mouse_down(
             window,
             "pet_panel::capture_mouse_down_linux",
             move |window| {
-                let origin = current_pet_logical_position(&window)?;
+                let scene = current_pet_logical_position(&window)?;
+                let origin = pet_scene_to_window_position(&window, scene);
                 let dpi = window.scale_factor().map_err(|error| error.to_string())?;
                 pet_mouse_down_anchor(
                     Some("mouse"),
@@ -1227,7 +1228,8 @@ pub(super) fn perform_pet_panel_drag(
     let start_pointer = if let Some(anchor) = &mouse_down {
         anchor.physical_down
     } else {
-        let origin = current_pet_logical_position(window)?;
+        let scene = current_pet_logical_position(window)?;
+        let origin = pet_scene_to_window_position(window, scene);
         (
             (origin.x + start_client_x) * scale_factor,
             (origin.y + start_client_y) * scale_factor,
