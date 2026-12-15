@@ -258,6 +258,19 @@ fn menu_refreshes_dispatch_the_complete_snapshot_and_update_transaction() {
         app_menu.find("try_state::<AppMenuState>").unwrap()
             < app_menu.find("let menu = Menu::default").unwrap()
     );
+    assert!(
+        app_menu.contains("remove_app_menu_after_setup"),
+        "Linux must remove the in-window menubar after setup instead of skipping menu creation"
+    );
+    assert!(
+        app_menu.contains("window.remove_menu()"),
+        "the Linux menubar removal must detach the GTK menubar from startup windows"
+    );
+    let pet_layer_shell = include_str!("../commands/pet_layer_shell.rs");
+    assert!(
+        pet_layer_shell.contains("set_opacity(0.0)"),
+        "the pet window must keep its menubar attached but transparent so its layer surface still maps"
+    );
 }
 
 #[test]

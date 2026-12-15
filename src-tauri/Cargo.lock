@@ -1050,6 +1050,7 @@ dependencies = [
  "drifty-screen-context-core",
  "dunce",
  "flate2",
+ "gtk",
  "gtk-layer-shell",
  "keyring",
  "libc",

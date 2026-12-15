@@ -89,6 +89,25 @@ pub(crate) fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Remove the app-wide menu on Linux once startup windows exist. GTK shows
+/// it as an in-window menubar while the product chrome lives in the renderer.
+/// Creation stays in `setup_app_menu` so the pet window is built with the
+/// menu attached (removing or hiding it there leaves its Hyprland layer
+/// surface unmapped); the pet window makes it transparent instead.
+#[cfg(target_os = "linux")]
+pub(crate) fn remove_app_menu_after_setup(app: &AppHandle) {
+    use crate::commands::PET_MODE_WINDOW_LABEL;
+
+    for (label, window) in app.webview_windows() {
+        if label == PET_MODE_WINDOW_LABEL {
+            continue;
+        }
+        if let Err(error) = window.remove_menu() {
+            eprintln!("could not remove the Linux app menu from {label}: {error}");
+        }
+    }
+}
+
 pub(crate) fn handle_app_menu_event(app: &AppHandle, id: &str) {
     if let Some(url) = help_link_url(id) {
         use tauri_plugin_opener::OpenerExt;

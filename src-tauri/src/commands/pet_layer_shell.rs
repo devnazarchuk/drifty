@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
 
+use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tauri::{LogicalPosition, WebviewWindow};
 
@@ -41,6 +42,9 @@ pub(super) fn scene_position() -> Option<LogicalPosition<f64>> {
 /// Wayland layer surface. This must run before GTK realizes the window.
 pub(super) fn configure_pet_window(window: &WebviewWindow) -> tauri::Result<()> {
     remember_native_thread();
+    let gtk_window = window.gtk_window()?;
+    make_menubar_transparent(gtk_window.upcast_ref());
+
     if !gtk_layer_shell::is_supported() {
         eprintln!("[pet-layer-shell] unavailable; keeping the ordinary window");
         return Ok(());
@@ -48,7 +52,6 @@ pub(super) fn configure_pet_window(window: &WebviewWindow) -> tauri::Result<()> 
 
     // Read the pre-layer position before publishing the authored one.
     let initial = super::pet_mode::current_pet_logical_position(window).ok();
-    let gtk_window = window.gtk_window()?;
     gtk_window.init_layer_shell();
     gtk_window.set_namespace("drifty-pet");
     gtk_window.set_layer(Layer::Top);
@@ -64,6 +67,22 @@ pub(super) fn configure_pet_window(window: &WebviewWindow) -> tauri::Result<()> 
     }
     ACTIVE.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+/// The app-wide menu is attached to this window at creation and must stay
+/// attached: removing or hiding it here leaves the layer surface unmapped on
+/// Hyprland, and showing the window show_all()s children back to visible.
+/// Opacity keeps the widget allocated exactly as created but renders nothing.
+fn make_menubar_transparent(widget: &gtk::Widget) {
+    if let Some(menu_bar) = widget.downcast_ref::<gtk::MenuBar>() {
+        menu_bar.set_opacity(0.0);
+        return;
+    }
+    if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+        for child in container.children() {
+            make_menubar_transparent(&child);
+        }
+    }
 }
 
 /// Move the layer surface. Margins are surface-local pixels, so the logical

@@ -51,6 +51,8 @@ use app_menu::{
     app_menu_set_dev_mode_checked, app_menu_set_navigation_state, handle_app_menu_event,
     setup_app_menu,
 };
+#[cfg(target_os = "linux")]
+use app_menu::remove_app_menu_after_setup;
 #[cfg(target_os = "windows")]
 use commands::configure_main_window_material;
 use commands::{
@@ -1247,6 +1249,11 @@ pub fn run() {
                 )?;
             }
             setup_tray(app.handle())?;
+            // GTK would show the app menu inside every window; the renderer
+            // owns the chrome. Linux only: removing it before the pet window
+            // exists leaves that window's layer surface unmapped.
+            #[cfg(target_os = "linux")]
+            remove_app_menu_after_setup(app.handle());
             // Crashes that ended earlier sessions outside Rust (AppKit
             // exceptions, aborts, Windows heap corruption or fail-fast) only
             // exist as macOS crash reports or Windows Error Reporting records.
