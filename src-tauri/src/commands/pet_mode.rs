@@ -3325,7 +3325,8 @@ pub async fn pet_mode_roam(app: AppHandle, post_drop: Option<bool>) -> Result<()
             let observed_motion_revision = PET_MODE_MOTION_REVISION.load(Ordering::Relaxed);
             let monitor = resolve_pet_home_monitor(&app)
                 .ok_or_else(|| "No monitor is available for Pet Mode".to_string())?;
-            let target = calculate_pet_roam_position_with_nudge(Some(&app), &monitor);
+            let start = current_pet_logical_position(&window)?;
+            let target = calculate_pet_roam_position_with_nudge(Some(&app), &monitor, start);
             #[cfg(target_os = "windows")]
             {
                 animate_pet_window_toward_with_purpose_if_current(
@@ -4970,25 +4971,59 @@ fn default_pet_home_x(work_x: f64, work_width: f64, pet_width: f64) -> f64 {
 fn calculate_pet_roam_position_with_nudge(
     app: Option<&AppHandle>,
     monitor: &Monitor,
+    start: LogicalPosition<f64>,
 ) -> LogicalPosition<f64> {
     let scale_factor = monitor.scale_factor();
     let work_area = monitor.work_area();
     let position = work_area.position.to_logical::<f64>(scale_factor);
     let size = work_area.size.to_logical::<f64>(scale_factor);
     let home = calculate_pet_home_position(monitor);
-    let move_right = PET_MODE_ROAM_RIGHT.fetch_xor(true, Ordering::Relaxed);
-    let direction = if move_right { 1.0 } else { -1.0 };
     let travel = (size.width * 0.22).clamp(180.0, 320.0);
-    let raw = clamp_pet_position(
-        LogicalPosition::new(home.x + direction * travel, home.y),
+    let raw = calculate_pet_roam_target(
+        start,
         position,
         size.width,
         size.height,
+        home,
+        travel,
     );
     match app {
         Some(app) => nudge_resident_seat(app, raw, position, size.width, size.height),
         None => raw,
     }
+}
+
+/// Roam toward the side with room. A blind left/right toggle at the home
+/// corner clamps a rightward step back onto the same pixel, which reads as the
+/// cat walking in place.
+fn calculate_pet_roam_target(
+    start: LogicalPosition<f64>,
+    work_position: LogicalPosition<f64>,
+    work_width: f64,
+    work_height: f64,
+    home: LogicalPosition<f64>,
+    travel: f64,
+) -> LogicalPosition<f64> {
+    let (pet_width, _) = pet_size();
+    let min_x = work_position.x;
+    let max_x = work_position.x + (work_width - pet_width).max(0.0);
+    let left_space = (start.x - min_x).max(0.0);
+    let right_space = (max_x - start.x).max(0.0);
+    let preferred_minimum = travel * 0.55;
+    let move_right = if right_space < preferred_minimum && left_space > right_space {
+        false
+    } else if left_space < preferred_minimum && right_space > left_space {
+        true
+    } else {
+        PET_MODE_ROAM_RIGHT.fetch_xor(true, Ordering::Relaxed)
+    };
+    let available = if move_right { right_space } else { left_space };
+    let step = available.min(travel);
+    let raw = LogicalPosition::new(
+        start.x + if move_right { step } else { -step },
+        home.y,
+    );
+    clamp_pet_position(raw, work_position, work_width, work_height)
 }
 
 fn calculate_pet_post_drop_walk_position(
@@ -6764,6 +6799,27 @@ mod tests {
         let started = Instant::now();
         assert!(run_osascript_with_timeout("delay 2", Duration::from_millis(150)).is_none());
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn roam_from_the_right_edge_walks_left_instead_of_in_place() {
+        let (pet_width, _) = pet_size();
+        let work_position = LogicalPosition::new(0.0, 40.0);
+        let max_x = 1920.0 - pet_width;
+        let home = LogicalPosition::new(max_x, 900.0);
+        let target = calculate_pet_roam_target(
+            home,
+            work_position,
+            1920.0,
+            1040.0,
+            home,
+            320.0,
+        );
+        assert!(
+            target.x <= max_x - 280.0,
+            "the cat must step away from the edge, got x={}",
+            target.x
+        );
     }
 
     fn fresh_drag_session() -> PetDragSessionState {
