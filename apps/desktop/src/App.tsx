@@ -560,7 +560,7 @@ import { FocusSessionRuntime } from "./features/focus-session/FocusSessionRuntim
 import { FocusSessionTitlebarTimer } from "./features/focus-session/FocusSessionViews";
 import { FeedbackRequestsRuntime } from "./features/feedback-requests/FeedbackRequestsRuntime";
 import { useRecordingHoursPause } from "./features/feedback-requests/FeedbackRequestSettingsRows";
-import { AGENTS_BETA_STORAGE_KEY, MEMORY_BETA_STORAGE_KEY, AI_NOTICE_BETA_STORAGE_KEY, resolveInitialAiNoticeBetaEnabled, AI_AVAILABILITY_GATE_DEV_DISABLED_STORAGE_KEY, AI_CLASSIFICATION_VISIBILITY_STORAGE_KEY, CATEGORY_COLOR_OPTIONS, FLOATING_COMPANION_DEV_STORAGE_KEY, DEV_MODE_STORAGE_KEY, WEB_ACCOUNT_PREVIEW_STORAGE_KEY, TEAMS_BETA_STORAGE_KEY, PROFILE_BETA_STORAGE_KEY, FORCE_BROWSER_HISTORY_URL_FALLBACK_STORAGE_KEY, FORCE_CHROMIUM_AX_CAPTURE_STORAGE_KEY, FORCE_CHROMIUM_AX_EXTREME_NUDGE_STORAGE_KEY, FORCE_FRONTMOST_FALLBACK_CAPTURE_STORAGE_KEY, SIDEBAR_COLLAPSED_STORAGE_KEY, START_OF_DAY_STORAGE_KEY, START_OF_WEEK_STORAGE_KEY, applyAppThemeColorOverrides, hourlyStartOfDayValueToMinutes, isHexColor, minutesToHourlyStartOfDayValue, persistBreakdownPatternsPreviewEnabled, persistBuiltInHeuristicsUnavailableSince, persistDashboardPeriod, persistWindowsBlurEnabled, persistDailyRecordPreviewEnabled, persistDemoDashboardReplaySettings, persistDeviceSyncEnabled, resetDemoDashboardReplaySettings, resolveDeviceSyncEnabled, resolveInitialAgentsBetaEnabled, resolveInitialMemoryBetaEnabled, resolveInitialAiAvailabilityGateDevDisabled, resolveInitialAiClassificationVisibility, resolveInitialAppThemeColorOverrides, resolveInitialBreakdownPatternsPreviewEnabled, resolveInitialBuiltInHeuristicsUnavailableSince, resolveInitialCategoryColorOverrides, resolveInitialDashboardPeriod, resolveInitialFloatingCompanionDevEnabled, resolveInitialDailyRecordPreviewEnabled, resolveInitialDemoDashboardReplaySettings, resolveInitialDevModeEnabled, resolveInitialWindowsBlurEnabled, resolveInitialWebAccountPreviewEnabled, resolveInitialTeamsBetaEnabled, resolveInitialProfileBetaEnabled, resolveInitialForceBrowserHistoryUrlFallbackEnabled, resolveInitialForceChromiumAxCaptureEnabled, resolveInitialForceChromiumAxExtremeNudgeEnabled, resolveInitialForceFrontmostFallbackCaptureEnabled, resolveInitialSidebarCollapsed, resolveInitialStartOfDayMinutes, resolveInitialStartOfWeek, retireLegacyDeviceSyncEnabledPreference , LEGACY_DEVICE_SYNC_ENABLED_STORAGE_KEY, persistAppThemeColorOverrides, persistCategoryColorOverrides} from "./features/settings/settingsStorage";
+import { AGENTS_BETA_STORAGE_KEY, MEMORY_BETA_STORAGE_KEY, AI_NOTICE_BETA_STORAGE_KEY, resolveInitialAiNoticeBetaEnabled, AI_AVAILABILITY_GATE_DEV_DISABLED_STORAGE_KEY, AI_CLASSIFICATION_VISIBILITY_STORAGE_KEY, CATEGORY_COLOR_OPTIONS, FLOATING_COMPANION_DEV_STORAGE_KEY, DEV_MODE_STORAGE_KEY, WEB_ACCOUNT_PREVIEW_STORAGE_KEY, TEAMS_BETA_STORAGE_KEY, PROFILE_BETA_STORAGE_KEY, FORCE_BROWSER_HISTORY_URL_FALLBACK_STORAGE_KEY, FORCE_CHROMIUM_AX_CAPTURE_STORAGE_KEY, FORCE_CHROMIUM_AX_EXTREME_NUDGE_STORAGE_KEY, FORCE_FRONTMOST_FALLBACK_CAPTURE_STORAGE_KEY, SIDEBAR_COLLAPSED_STORAGE_KEY, START_OF_DAY_STORAGE_KEY, START_OF_WEEK_STORAGE_KEY, applyAppThemeColorOverrides, hourlyStartOfDayValueToMinutes, isHexColor, minutesToHourlyStartOfDayValue, persistBreakdownPatternsPreviewEnabled, persistBuiltInHeuristicsUnavailableSince, persistRecoveryRangeEnd, persistDashboardPeriod, persistWindowsBlurEnabled, persistDailyRecordPreviewEnabled, persistDemoDashboardReplaySettings, persistDeviceSyncEnabled, resetDemoDashboardReplaySettings, resolveDeviceSyncEnabled, resolveInitialAgentsBetaEnabled, resolveInitialMemoryBetaEnabled, resolveInitialAiAvailabilityGateDevDisabled, resolveInitialAiClassificationVisibility, resolveInitialAppThemeColorOverrides, resolveInitialBreakdownPatternsPreviewEnabled, resolveInitialBuiltInHeuristicsUnavailableSince, resolveInitialRecoveryRangeEnd, resolveInitialCategoryColorOverrides, resolveInitialDashboardPeriod, resolveInitialFloatingCompanionDevEnabled, resolveInitialDailyRecordPreviewEnabled, resolveInitialDemoDashboardReplaySettings, resolveInitialDevModeEnabled, resolveInitialWindowsBlurEnabled, resolveInitialWebAccountPreviewEnabled, resolveInitialTeamsBetaEnabled, resolveInitialProfileBetaEnabled, resolveInitialForceBrowserHistoryUrlFallbackEnabled, resolveInitialForceChromiumAxCaptureEnabled, resolveInitialForceChromiumAxExtremeNudgeEnabled, resolveInitialForceFrontmostFallbackCaptureEnabled, resolveInitialSidebarCollapsed, resolveInitialStartOfDayMinutes, resolveInitialStartOfWeek, retireLegacyDeviceSyncEnabledPreference , LEGACY_DEVICE_SYNC_ENABLED_STORAGE_KEY, persistAppThemeColorOverrides, persistCategoryColorOverrides} from "./features/settings/settingsStorage";
 import { SIDEBAR_ONLY_LAYOUT_BETA_STORAGE_KEY, resolveInitialSidebarOnlyLayoutBetaEnabled } from "./features/settings/settingsStorage";
 import { CATEGORY_DEFINITIONS_SYNCED_EVENT } from "./features/settings/categoryDefinitionLedger";
 import { ENHANCED_CONTEXT_SOURCE_FAMILY_OPTIONS, persistEnhancedContextSettings, resolveEffectiveEnhancedContextSettings, resolveInitialEnhancedContextSettings } from "./features/settings/settingsStorage";
@@ -2350,6 +2350,7 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
   const currentClassificationAvailabilityStateRef = useRef(classificationAvailability.state);
   currentClassificationAvailabilityStateRef.current = classificationAvailability.state;
   const builtInHeuristicsUnavailableSinceRef = useRef<string | null>(resolveInitialBuiltInHeuristicsUnavailableSince());
+  const recoveryRangeEndRef = useRef<string | null>(resolveInitialRecoveryRangeEnd());
   const [classificationRecoveryPending, setClassificationRecoveryPending] = useState(
     () => classificationAvailabilityGateEnabled && builtInHeuristicsUnavailableSinceRef.current !== null,
   );
@@ -10757,10 +10758,18 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
           return;
         }
 
-        // Freeze the range end at pass start. A sliding end makes completion
-        // unreachable while the user keeps generating new segments: the
-        // backlog can never read zero against a moving target.
-        const rangeEnd = new Date().toISOString();
+        // Freeze the completion window at the outage start (plus a minute of
+        // grace for segments captured in its first moments). A window that
+        // keeps sliding to now can never read zero while the user keeps
+        // generating new segments, which strands the heuristics gate forever;
+        // segments after the window classify by heuristics once it clears and
+        // by AI in the ordinary live batch.
+        let rangeEnd = recoveryRangeEndRef.current;
+        if (!rangeEnd || new Date(rangeEnd).getTime() < new Date(unavailableSince).getTime()) {
+          rangeEnd = new Date(new Date(unavailableSince).getTime() + 60_000).toISOString();
+          recoveryRangeEndRef.current = rangeEnd;
+          persistRecoveryRangeEnd(rangeEnd);
+        }
         const summary = await runAutoAiClassificationBatch({
           forceBacklogBatch: true,
           query: {
@@ -10787,6 +10796,8 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
             if (builtInHeuristicsUnavailableSinceRef.current !== unavailableSince) return;
             builtInHeuristicsUnavailableSinceRef.current = null;
             persistBuiltInHeuristicsUnavailableSince(null);
+            recoveryRangeEndRef.current = null;
+            persistRecoveryRangeEnd(null);
             setClassificationRecoveryPending(false);
             return;
           }

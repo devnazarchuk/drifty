@@ -25,6 +25,7 @@ export const DASHBOARD_PERIOD_STORAGE_KEY = "drifty.dashboard.period.v1";
 export const AI_CLASSIFICATION_VISIBILITY_STORAGE_KEY = "drifty.dev.showAiClassificationImpact";
 export const AI_AVAILABILITY_GATE_DEV_DISABLED_STORAGE_KEY = "drifty.dev.disableAiAvailabilityGate";
 export const BUILT_IN_HEURISTICS_UNAVAILABLE_SINCE_STORAGE_KEY = "drifty.classification.builtInHeuristicsUnavailableSince.v1";
+export const RECOVERY_RANGE_END_STORAGE_KEY = "drifty.classification.recoveryRangeEnd.v1";
 
 export const DEV_MODE_STORAGE_KEY = "drifty.dev.mode";
 export const LEGACY_DEVICE_SYNC_ENABLED_STORAGE_KEY = "drifty.deviceSync.enabled";
@@ -703,6 +704,21 @@ export function persistBuiltInHeuristicsUnavailableSince(value: string | null): 
     return;
   }
   window.localStorage.removeItem(BUILT_IN_HEURISTICS_UNAVAILABLE_SINCE_STORAGE_KEY);
+}
+
+export function resolveInitialRecoveryRangeEnd(): string | null {
+  if (typeof window === "undefined") return null;
+  const value = window.localStorage.getItem(RECOVERY_RANGE_END_STORAGE_KEY);
+  return value && Number.isFinite(new Date(value).getTime()) ? value : null;
+}
+
+export function persistRecoveryRangeEnd(value: string | null): void {
+  if (typeof window === "undefined") return;
+  if (value && Number.isFinite(new Date(value).getTime())) {
+    window.localStorage.setItem(RECOVERY_RANGE_END_STORAGE_KEY, value);
+    return;
+  }
+  window.localStorage.removeItem(RECOVERY_RANGE_END_STORAGE_KEY);
 }
 
 // Off by default (opt-in): the Dev-settings toggle is the sole gate for the web account
