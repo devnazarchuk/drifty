@@ -7,6 +7,8 @@ use super::ExtremeNudgeError;
 
 mod chromium;
 mod firefox;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 #[path = "macos_native_ax.rs"]
 mod macos_native_ax;
@@ -21,6 +23,8 @@ mod windows_qa_tests;
 
 #[cfg(target_os = "macos")]
 pub(in crate::commands) use macos_native_ax::NativeAxCloseHotspot;
+#[cfg(target_os = "linux")]
+pub(in crate::commands) use linux::{find_target_window, LinuxWindow};
 pub(super) use matching::{normalized_site_domain, site_domain_from_url};
 
 /// Browsers whose automatic close drives the AX selected tab directly instead
@@ -81,7 +85,11 @@ pub(super) fn is_supported_browser_tab_target(app_name: &str) -> bool {
     {
         return windows::is_supported_browser(app_name);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        return linux::is_supported_linux_browser(app_name);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     browser_tab_script_kind(app_name).is_some()
 }
 
@@ -96,7 +104,18 @@ pub(super) fn close_browser_tab(
     windows::close_browser_tab(browser_name, browser_identity, site_url, site_domain)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub(super) fn close_browser_tab(
+    browser_name: &str,
+    _browser_identity: Option<&str>,
+    site_url: Option<&str>,
+    site_domain: Option<&str>,
+    _force_chromium_ax_tab_close: bool,
+) -> Result<String, ExtremeNudgeError> {
+    linux::close_frontmost_tab(browser_name, site_url, site_domain)
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
 pub(super) fn close_browser_tab(
     browser_name: &str,
     _browser_identity: Option<&str>,
@@ -381,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     fn browser_tab_target_detection_accepts_safari_and_firefox() {
         assert!(is_supported_browser_tab_target("Safari"));
         assert!(is_supported_browser_tab_target("Safari Technology Preview"));

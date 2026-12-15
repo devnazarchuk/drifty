@@ -6668,7 +6668,14 @@ fn activate_lab_browser(target: &PetModeInterventionTarget) -> Result<(), String
     {
         return pet_mode_windows::activate_lab_browser(target);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        // The Linux close verifies the frontmost window itself and fails
+        // closed instead of stealing focus to activate anything.
+        let _ = target;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = target;
         return Err("Pet Mode Lab browser activation is unavailable on this platform".to_string());
@@ -6695,7 +6702,16 @@ fn close_lab_browser_active_tab(target: &PetModeLabTarget) -> Result<String, Str
             .ok_or_else(|| "No observed browser is available for the tab-X test".to_string())?;
         return close_lab_browser_active_tab_via_script(browser_name);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        return crate::commands::extreme_nudge::close_browser_tab_for_lab(
+            target.browser_name.as_deref().unwrap_or(""),
+            target.browser_identity.as_deref(),
+            target.site_url.as_deref(),
+            target.site_domain.as_deref(),
+        );
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = target;
         return Err("Pet Mode Lab browser tab close is unavailable on this platform".to_string());

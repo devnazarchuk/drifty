@@ -35,6 +35,8 @@ pub(in crate::commands) fn should_skip_windows_pet_approach(
 }
 #[cfg(target_os = "macos")]
 pub(in crate::commands) use browser_tabs::NativeAxCloseHotspot;
+#[cfg(target_os = "linux")]
+pub(in crate::commands) use browser_tabs::{find_target_window as find_linux_target_window, LinuxWindow as LinuxTargetWindow};
 #[cfg(test)]
 mod qa_tests;
 #[cfg(target_os = "windows")]
@@ -317,6 +319,28 @@ pub(in crate::commands) fn close_browser_tab_for_lab(
     })
 }
 
+/// Dev Lab tab close on Linux/Hyprland, through the same frontmost Ctrl+W
+/// adapter as automatic close so the Lab cannot act on a different tab.
+#[cfg(target_os = "linux")]
+pub(in crate::commands) fn close_browser_tab_for_lab(
+    browser_name: &str,
+    _browser_identity: Option<&str>,
+    site_url: Option<&str>,
+    site_domain: Option<&str>,
+) -> Result<String, String> {
+    let browser_name = browser_name.trim();
+    if !browser_tabs::is_supported_browser_tab_target(browser_name) {
+        return Err("unsupported_browser".to_string());
+    }
+    browser_tabs::close_browser_tab(browser_name, None, site_url, site_domain, false).map_err(
+        |error| match error {
+            ExtremeNudgeError::BrowserTabNotFound { diagnostic } => diagnostic,
+            ExtremeNudgeError::MissingBrowserTarget => "linux_missing_target".to_string(),
+            other => other.to_string(),
+        },
+    )
+}
+
 /// Pet Mode's preflight for browsers whose automatic close drives the AX tab
 /// selection. It runs the close adapter's own resolver without acting, so the
 /// cat only approaches a close the adapter would actually perform, and it
@@ -496,11 +520,8 @@ mod tests {
         ));
         #[cfg(not(target_os = "windows"))]
         {
-            assert!(browser_tabs::is_supported_browser_tab_target("Arc"));
-            assert!(browser_tabs::is_supported_browser_tab_target("Aside"));
             assert!(browser_tabs::is_supported_browser_tab_target("Vivaldi"));
             assert!(browser_tabs::is_supported_browser_tab_target("Opera"));
-            assert!(browser_tabs::is_supported_browser_tab_target("Safari"));
             assert!(browser_tabs::is_supported_browser_tab_target("Firefox"));
             assert!(browser_tabs::is_supported_browser_tab_target(
                 "Firefox Developer Edition"
@@ -508,6 +529,12 @@ mod tests {
             assert!(browser_tabs::is_supported_browser_tab_target("Floorp"));
             assert!(browser_tabs::is_supported_browser_tab_target("Zen"));
             assert!(browser_tabs::is_supported_browser_tab_target("Whale"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(browser_tabs::is_supported_browser_tab_target("Arc"));
+            assert!(browser_tabs::is_supported_browser_tab_target("Aside"));
+            assert!(browser_tabs::is_supported_browser_tab_target("Safari"));
         }
     }
 
