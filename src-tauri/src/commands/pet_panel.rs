@@ -1257,6 +1257,14 @@ pub(super) fn perform_pet_panel_drag(
     let following = Arc::new(AtomicBool::new(false));
     let grab_offset = current_pet_render_geometry().window_point_for_canonical(canonical_grab);
 
+    // Events arrive window-local while the window itself is being moved.
+    // Anchoring to the window origin captured once at gesture start keeps
+    // the global point stable; reading the live origin instead feeds the
+    // move back into itself and makes the panel jump.
+    let gesture_origin: Arc<Mutex<(f64, f64)>> = Arc::new(Mutex::new(start_pointer));
+    let gesture_anchor_local: Arc<Mutex<(f64, f64)>> =
+        Arc::new(Mutex::new((start_client_x, start_client_y)));
+
     // Forward the surface's own pointer signals into the gesture loop.
     let latest_pointer = Arc::new(Mutex::new(start_pointer));
     let (event_sender, event_receiver) = channel::<PointerEvent>();
@@ -1265,6 +1273,8 @@ pub(super) fn perform_pet_panel_drag(
         let handler_ids = Arc::clone(&handler_ids);
         let latest = Arc::clone(&latest_pointer);
         let following_for_signals = Arc::clone(&following);
+        let gesture_origin_for_signals = Arc::clone(&gesture_origin);
+        let gesture_anchor_for_signals = Arc::clone(&gesture_anchor_local);
         let window_for_signals = window.clone();
         let (installed_sender, installed_receiver) = sync_channel::<Result<(), String>>(1);
         app.run_on_main_thread(crate::panic_guard::contained("pet_panel::install_linux_drag_signals", move || {
@@ -1272,19 +1282,26 @@ pub(super) fn perform_pet_panel_drag(
                 let gtk_window = window_for_signals
                     .gtk_window()
                     .map_err(|error| error.to_string())?;
-                let global = |window: &WebviewWindow, local: (f64, f64)| {
-                    let scene = current_pet_logical_position(window)
-                        .unwrap_or_else(|_| LogicalPosition::new(0.0, 0.0));
-                    let origin = pet_scene_to_window_position(window, scene);
-                    let dpi = window.scale_factor().unwrap_or(1.0);
-                    (origin.x * dpi + local.0, origin.y * dpi + local.1)
-                };
                 let press_window = window_for_signals.clone();
                 let press_latest = Arc::clone(&latest);
                 let press_sender = event_sender.clone();
+                let press_anchor = Arc::clone(&gesture_anchor_for_signals);
+                let press_origin = Arc::clone(&gesture_origin_for_signals);
                 let press_id = gtk_window.connect_button_press_event(move |_, event| {
                     if event.button() == 1 {
-                        let point = global(&press_window, event.position());
+                        let local = event.position();
+                        if let (Ok(mut anchor), Ok(mut origin)) =
+                            (press_anchor.lock(), press_origin.lock())
+                        {
+                            // The local press point maps back to the captured
+                            // global start, fixing the anchor for this gesture.
+                            *anchor = local;
+                            *origin = (
+                                start_pointer.0 - local.0 * scale_factor,
+                                start_pointer.1 - local.1 * scale_factor,
+                            );
+                        }
+                        let point = start_pointer;
                         if let Ok(mut latest) = press_latest.lock() {
                             *latest = point;
                         }
@@ -1297,8 +1314,22 @@ pub(super) fn perform_pet_panel_drag(
                 let motion_sender = event_sender.clone();
                 let motion_following = Arc::clone(&following_for_signals);
                 let motion_offset = grab_offset;
+                let motion_anchor = Arc::clone(&gesture_anchor_for_signals);
+                let motion_origin = Arc::clone(&gesture_origin_for_signals);
                 let motion_id = gtk_window.connect_motion_notify_event(move |_, event| {
-                    let point = global(&motion_window, event.position());
+                    let anchor = motion_anchor
+                        .lock()
+                        .map(|anchor| *anchor)
+                        .unwrap_or((start_client_x, start_client_y));
+                    let origin = motion_origin
+                        .lock()
+                        .map(|origin| *origin)
+                        .unwrap_or(start_pointer);
+                    let local = event.position();
+                    let point = (
+                        origin.0 + (local.0 - anchor.0) * scale_factor,
+                        origin.1 + (local.1 - anchor.1) * scale_factor,
+                    );
                     if let Ok(mut latest) = motion_latest.lock() {
                         *latest = point;
                     }
@@ -1320,10 +1351,24 @@ pub(super) fn perform_pet_panel_drag(
                 let release_latest = Arc::clone(&latest);
                 let release_sender = event_sender.clone();
                 let release_following = Arc::clone(&following_for_signals);
+                let release_anchor = Arc::clone(&gesture_anchor_for_signals);
+                let release_origin = Arc::clone(&gesture_origin_for_signals);
                 let release_id = gtk_window.connect_button_release_event(move |_, event| {
                     if event.button() == 1 {
                         release_following.store(false, Ordering::Relaxed);
-                        let point = global(&release_window, event.position());
+                        let anchor = release_anchor
+                            .lock()
+                            .map(|anchor| *anchor)
+                            .unwrap_or((start_client_x, start_client_y));
+                        let origin = release_origin
+                            .lock()
+                            .map(|origin| *origin)
+                            .unwrap_or(start_pointer);
+                        let local = event.position();
+                        let point = (
+                            origin.0 + (local.0 - anchor.0) * scale_factor,
+                            origin.1 + (local.1 - anchor.1) * scale_factor,
+                        );
                         if let Ok(mut latest) = release_latest.lock() {
                             *latest = point;
                         }
