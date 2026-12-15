@@ -3,7 +3,7 @@
   "identifier": "watcher-window",
   "description": "Least-privilege capability for the companion watcher overlay window.",
   "windows": ["watcher-peek"],
-  "platforms": ["macOS", "windows"],
+  "platforms": ["macOS", "windows", "linux"],
   "permissions": [
     "core:default",
     "core:event:allow-listen",
