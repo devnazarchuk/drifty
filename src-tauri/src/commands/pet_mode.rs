@@ -4111,6 +4111,12 @@ fn resolve_pet_target_point(
             return point;
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(point) = resolve_linux_window_close_point(monitor, target) {
+            return point;
+        }
+    }
 
     fallback_target_point(monitor, "accessibility_target_unavailable")
 }
@@ -4249,6 +4255,52 @@ return "not_found""#,
 
 const WINDOWS_CAPTION_CLOSE_INSET_X: f64 = 23.0;
 const WINDOWS_CAPTION_CLOSE_INSET_Y: f64 = 16.0;
+#[cfg(target_os = "linux")]
+const LINUX_WINDOW_CLOSE_INSET_X: f64 = 16.0;
+#[cfg(target_os = "linux")]
+const LINUX_WINDOW_CLOSE_INSET_Y: f64 = 14.0;
+
+/// The paw target for a Linux intervention: the top-right close corner of
+/// the window the close adapter will act on, located through Hyprland.
+/// hyprctl geometry is physical pixels in global layout coordinates; pet
+/// target points are logical, converted through the home monitor's scale.
+#[cfg(target_os = "linux")]
+fn resolve_linux_window_close_point(
+    monitor: &Monitor,
+    target: &PetModeInterventionTarget,
+) -> Option<PetModeTargetPoint> {
+    let window = crate::commands::extreme_nudge::find_linux_target_window(
+        target.browser_name.as_deref(),
+        &target.app_name,
+        target.site_domain.as_deref(),
+        target.site_url.as_deref(),
+    )?;
+    let (x, y) = linux_window_close_point(
+        monitor.scale_factor(),
+        (window.at[0], window.at[1]),
+        (window.size[0], window.size[1]),
+    );
+    Some(PetModeTargetPoint {
+        x,
+        y,
+        kind: PetModeTargetKind::WindowClose,
+        confidence: PetModeTargetConfidence::Medium,
+        diagnostic: "hyprland_window_close_corner".to_string(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_window_close_point(
+    scale_factor: f64,
+    window_position: (i32, i32),
+    window_size: (i32, i32),
+) -> (f64, f64) {
+    let scale = if scale_factor > 0.0 { scale_factor } else { 1.0 };
+    (
+        (window_position.0 + window_size.0) as f64 / scale - LINUX_WINDOW_CLOSE_INSET_X,
+        window_position.1 as f64 / scale + LINUX_WINDOW_CLOSE_INSET_Y,
+    )
+}
 
 fn normalize_windows_app_token(value: &str) -> String {
     value
@@ -8389,6 +8441,18 @@ mod tests {
         );
         assert!((x - (200.0 + (1142.0 + 1188.0) / 2.0)).abs() < f64::EPSILON);
         assert!((y - (10.0 + 16.0)).abs() < f64::EPSILON);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_window_close_point_uses_the_physical_top_right_corner() {
+        let (x, y) = linux_window_close_point(1.0, (100, 40), (800, 600));
+        assert!((x - 884.0).abs() < f64::EPSILON);
+        assert!((y - 54.0).abs() < f64::EPSILON);
+
+        let (x, y) = linux_window_close_point(2.0, (200, 80), (1600, 1200));
+        assert!((x - (1800.0 / 2.0 - 16.0)).abs() < f64::EPSILON);
+        assert!((y - (80.0 / 2.0 + 14.0)).abs() < f64::EPSILON);
     }
 
     #[test]
