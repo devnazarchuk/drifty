@@ -1251,6 +1251,12 @@ pub(super) fn perform_pet_panel_drag(
         start_pointer.1 / scale_factor,
     );
 
+    // While following, motion handlers move the surface synchronously on
+    // the GTK thread so the pet stays glued to the cursor; the worker loop
+    // only classifies the gesture and owns pickup/release timing.
+    let following = Arc::new(AtomicBool::new(false));
+    let grab_offset = current_pet_render_geometry().window_point_for_canonical(canonical_grab);
+
     // Forward the surface's own pointer signals into the gesture loop.
     let latest_pointer = Arc::new(Mutex::new(start_pointer));
     let (event_sender, event_receiver) = channel::<PointerEvent>();
@@ -1258,6 +1264,7 @@ pub(super) fn perform_pet_panel_drag(
     {
         let handler_ids = Arc::clone(&handler_ids);
         let latest = Arc::clone(&latest_pointer);
+        let following_for_signals = Arc::clone(&following);
         let window_for_signals = window.clone();
         let (installed_sender, installed_receiver) = sync_channel::<Result<(), String>>(1);
         app.run_on_main_thread(crate::panic_guard::contained("pet_panel::install_linux_drag_signals", move || {
@@ -1288,10 +1295,22 @@ pub(super) fn perform_pet_panel_drag(
                 let motion_window = window_for_signals.clone();
                 let motion_latest = Arc::clone(&latest);
                 let motion_sender = event_sender.clone();
+                let motion_following = Arc::clone(&following_for_signals);
+                let motion_offset = grab_offset;
                 let motion_id = gtk_window.connect_motion_notify_event(move |_, event| {
                     let point = global(&motion_window, event.position());
                     if let Ok(mut latest) = motion_latest.lock() {
                         *latest = point;
+                    }
+                    if motion_following.load(Ordering::Relaxed) {
+                        let dpi = motion_window.scale_factor().unwrap_or(1.0);
+                        let target = LogicalPosition::new(
+                            point.0 / dpi - motion_offset.0,
+                            point.1 / dpi - motion_offset.1,
+                        );
+                        if target.x.is_finite() && target.y.is_finite() {
+                            let _ = set_pet_scene_position(&motion_window, target);
+                        }
                     }
                     let held = event.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK);
                     let _ = motion_sender.send(PointerEvent::Move { x: point.0, y: point.1, held });
@@ -1300,8 +1319,10 @@ pub(super) fn perform_pet_panel_drag(
                 let release_window = window_for_signals.clone();
                 let release_latest = Arc::clone(&latest);
                 let release_sender = event_sender.clone();
+                let release_following = Arc::clone(&following_for_signals);
                 let release_id = gtk_window.connect_button_release_event(move |_, event| {
                     if event.button() == 1 {
+                        release_following.store(false, Ordering::Relaxed);
                         let point = global(&release_window, event.position());
                         if let Ok(mut latest) = release_latest.lock() {
                             *latest = point;
@@ -1378,29 +1399,47 @@ pub(super) fn perform_pet_panel_drag(
     let outcome = (|| -> Result<PetPanelDragOutcome, String> {
         loop {
             lease.ensure_current()?;
+            // Drain every queued event before classifying: motion floods the
+            // channel faster than the loop runs, and processing stale moves
+            // one by one delayed both following and release detection.
+            let mut batch: Vec<PointerEvent> = Vec::new();
+            let mut disconnected = false;
             match event_receiver.recv_timeout(Duration::from_millis(4)) {
-                Ok(PointerEvent::Down { x, y }) => {
-                    held = true;
-                    observed_button_held = true;
-                    if let Ok(mut latest) = latest_pointer.lock() {
-                        *latest = (x, y);
-                    }
-                }
-                Ok(PointerEvent::Move { x, y, held: move_held }) => {
-                    held = move_held;
-                    observed_button_held |= move_held;
-                    if let Ok(mut latest) = latest_pointer.lock() {
-                        *latest = (x, y);
-                    }
-                }
-                Ok(PointerEvent::Up { x, y }) => {
-                    held = false;
-                    if let Ok(mut latest) = latest_pointer.lock() {
-                        *latest = (x, y);
-                    }
-                }
+                Ok(event) => batch.push(event),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => disconnected = true,
+            }
+            if !disconnected {
+                while let Ok(event) = event_receiver.try_recv() {
+                    batch.push(event);
+                }
+            }
+            if disconnected && batch.is_empty() {
+                break;
+            }
+            for event in batch {
+                match event {
+                    PointerEvent::Down { x, y } => {
+                        held = true;
+                        observed_button_held = true;
+                        if let Ok(mut latest) = latest_pointer.lock() {
+                            *latest = (x, y);
+                        }
+                    }
+                    PointerEvent::Move { x, y, held: move_held } => {
+                        held = move_held;
+                        observed_button_held |= move_held;
+                        if let Ok(mut latest) = latest_pointer.lock() {
+                            *latest = (x, y);
+                        }
+                    }
+                    PointerEvent::Up { x, y } => {
+                        held = false;
+                        if let Ok(mut latest) = latest_pointer.lock() {
+                            *latest = (x, y);
+                        }
+                    }
+                }
             }
             let pointer = *latest_pointer
                 .lock()
@@ -1425,6 +1464,9 @@ pub(super) fn perform_pet_panel_drag(
                 None => {}
             }
             if pickup_started_at.is_some_and(|started_at| started_at.elapsed() >= pickup_delay) {
+                if gesture == PetPanelGestureState::DragPickup {
+                    following.store(true, Ordering::Relaxed);
+                }
                 gesture.begin_following_pointer();
             }
             if gesture == PetPanelGestureState::Dragging {
@@ -1464,6 +1506,8 @@ pub(super) fn perform_pet_panel_drag(
             stroke_detected: gesture.stroke_detected(),
         })
     })();
+
+    following.store(false, Ordering::Relaxed);
 
     // Detach the forwarding handlers before the webview keeps the surface.
     {
