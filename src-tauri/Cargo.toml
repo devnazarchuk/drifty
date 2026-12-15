@@ -71,6 +71,8 @@ libc = "0.2"
 # The desktop Secret Service (GNOME Keyring, KWallet, KeePassXC) over DBus.
 # crypto-rust keeps the session encryption pure Rust, without an OpenSSL link.
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# Wayland layer shell for non-activating, independently positioned overlay windows.
+gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

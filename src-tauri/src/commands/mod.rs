@@ -28,6 +28,8 @@ mod pet_cursor_windows;
 mod pet_drop;
 mod pet_drop_windows;
 mod pet_hit_region;
+#[cfg(target_os = "linux")]
+mod pet_layer_shell;
 mod pet_mode;
 mod pet_mode_startup;
 mod pet_mode_ax_control_veto;

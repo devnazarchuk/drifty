@@ -375,9 +375,9 @@ pub fn configure_pet_panel(window: &WebviewWindow) -> tauri::Result<()> {
     configure_windows_overlay(window, WindowsOverlayInputMode::Passive)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn configure_pet_panel(_window: &WebviewWindow) -> tauri::Result<()> {
-    Ok(())
+#[cfg(target_os = "linux")]
+pub fn configure_pet_panel(window: &WebviewWindow) -> tauri::Result<()> {
+    super::pet_layer_shell::configure_pet_window(window)
 }
 
 /// How long a marshalled presentation waits for AppKit to run the block.

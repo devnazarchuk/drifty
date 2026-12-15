@@ -1213,7 +1213,12 @@ pub(super) fn pet_native_thread_is_current(window: &WebviewWindow) -> Result<boo
         // A window's owner thread is the only thread applying its geometry.
         Ok(unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) == GetCurrentThreadId() })
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = window;
+        Ok(super::pet_layer_shell::is_native_thread())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = window;
         Ok(true)
@@ -1265,6 +1270,11 @@ fn set_pet_scene_position(
         // the work area. Only the authored body governs placement; padding
         // must be allowed above the menu bar or beyond a display edge.
         set_pet_position_unconstrained(window.app_handle(), window, position)
+    }
+    #[cfg(target_os = "linux")]
+    if super::pet_layer_shell::is_active() {
+        let window_position = pet_scene_to_window_position(window, position);
+        return super::pet_layer_shell::set_scene_position(window, position, window_position);
     }
     #[cfg(not(target_os = "macos"))]
     window
@@ -3493,6 +3503,12 @@ pub fn current_pet_logical_position(
         return run_pet_native_transaction(window, "pet_mode::read_scene_position", |window| {
             current_pet_logical_position(&window)
         });
+    }
+    #[cfg(target_os = "linux")]
+    if super::pet_layer_shell::is_active() {
+        if let Some(position) = super::pet_layer_shell::scene_position() {
+            return Ok(position);
+        }
     }
     let position = window.outer_position().map_err(|error| error.to_string())?;
     let scale_factor = window.scale_factor().map_err(|error| error.to_string())?;
