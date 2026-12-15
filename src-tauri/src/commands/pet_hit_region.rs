@@ -5,6 +5,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use super::pet_mode::{current_pet_render_geometry, pet_geometry_transition_active, PET_MODE_WINDOW_LABEL};
+#[cfg(target_os = "linux")]
+use gtk::prelude::*;
 #[cfg(target_os = "windows")]
 use super::windows_overlay::set_windows_overlay_click_through;
 
@@ -256,7 +258,19 @@ pub fn refresh_pet_hit_region_for_window(window: &WebviewWindow) -> Result<(), S
         }
         return refresh_pet_hit_region_on_main_thread(window);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        // Wayland has no global cursor position for clients (tao reports
+        // 0,0), so interactivity cannot be polled. The window instead keeps
+        // a cursor-shaped input region covering exactly the cat body spans;
+        // everything transparent passes through to the window below.
+        let result = apply_linux_input_shape(window, hit_region_has_spans());
+        if result.is_ok() {
+            HIT_REGION_NATIVE_REFRESH_PENDING.store(false, Ordering::Release);
+        }
+        return result;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let pointer = window
             .app_handle()
@@ -435,13 +449,26 @@ pub fn set_pet_window_interactive(window: &WebviewWindow, interactive: bool) -> 
     {
         return set_windows_pet_interactive(window, interactive);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let result = apply_linux_input_shape(window, interactive);
+        if result.is_ok() {
+            if let Ok(mut state) = HIT_REGION.lock() {
+                state.pointer_inside = interactive && !state.spans.is_empty();
+                if !interactive && state.spans.is_empty() {
+                    HIT_REGION_NATIVE_REFRESH_PENDING.store(false, Ordering::Release);
+                }
+            }
+        }
+        return result;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         window
             .set_ignore_cursor_events(!interactive)
             .map_err(|error| error.to_string())?;
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         if let Ok(mut state) = HIT_REGION.lock() {
             state.pointer_inside = interactive;
@@ -734,6 +761,78 @@ fn set_macos_window_interactive(window: &objc2_app_kit::NSWindow, interactive: b
     // This is synchronous on AppKit's main thread. Tauri's queued cross-thread
     // setter can otherwise land after the following mouse-down selection.
     window.setIgnoresMouseEvents(!interactive);
+}
+
+/// Map canonical hit spans to physical window rectangles for the GDK input
+/// shape. Mirrors `hit_test_physical`'s mapping in reverse.
+#[cfg(target_os = "linux")]
+fn linux_shape_rectangles(
+    spans: &[u16],
+    mirrored: bool,
+    scene_rect: (f64, f64, f64, f64),
+) -> Vec<gtk::cairo::RectangleInt> {
+    let (left, top, scene_width, scene_height) = scene_rect;
+    if ![left, top, scene_width, scene_height].into_iter().all(f64::is_finite)
+        || scene_width <= 0.0
+        || scene_height <= 0.0
+    {
+        return Vec::new();
+    }
+    spans
+        .chunks_exact(3)
+        .filter_map(|span| {
+            let row = f64::from(span[0]);
+            let (start, end) = if mirrored {
+                (BASE_WIDTH - f64::from(span[2]), BASE_WIDTH - f64::from(span[1]))
+            } else {
+                (f64::from(span[1]), f64::from(span[2]))
+            };
+            let x = (left + start / BASE_WIDTH * scene_width).floor();
+            let x_end = (left + end / BASE_WIDTH * scene_width).ceil();
+            let y = (top + row / BASE_HEIGHT * scene_height).floor();
+            let y_end = (top + (row + 1.0) / BASE_HEIGHT * scene_height).ceil();
+            let (width, height) = (x_end - x, y_end - y);
+            (width > 0.0 && height > 0.0).then(|| {
+                gtk::cairo::RectangleInt::new(x as i32, y as i32, width as i32, height as i32)
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_input_shape(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
+    let dpi = window.scale_factor().unwrap_or(1.0);
+    let scene_rect = current_pet_render_geometry().physical_scene_rect(dpi);
+    let rectangles = if interactive {
+        let state = HIT_REGION
+            .lock()
+            .map_err(|_| "Pet Mode hit-region state is unavailable".to_string())?;
+        linux_shape_rectangles(&state.spans, state.mirrored, scene_rect)
+    } else {
+        Vec::new()
+    };
+    let apply = move |window: &WebviewWindow| -> Result<(), String> {
+        let gtk_window = window.gtk_window().map_err(|error| error.to_string())?;
+        let Some(gdk_window) = gtk_window.window() else {
+            return Ok(());
+        };
+        let region = gtk::cairo::Region::create_rectangles(&rectangles);
+        gdk_window.input_shape_combine_region(&region, 0, 0);
+        Ok(())
+    };
+    if super::pet_layer_shell::is_native_thread() {
+        return apply(window);
+    }
+    let window_for_main = window.clone();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    window
+        .run_on_main_thread(crate::panic_guard::contained("pet_hit_region::apply_linux_input_shape", move || {
+            let _ = sender.send(apply(&window_for_main));
+        }))
+        .map_err(|error| error.to_string())?;
+    receiver
+        .recv_timeout(MAIN_THREAD_TIMEOUT)
+        .map_err(|_| "Pet Mode Linux input-shape update timed out".to_string())?
 }
 
 fn validate_update(update: &PetModeHitRegionUpdate) -> Result<(), String> {
@@ -1110,5 +1209,18 @@ mod tests {
         let mut region = state(false);
         region.spans.clear();
         assert!(!hit_test_physical(&region, 20.0, 10.0, (0.0, 0.0, 144.0, 99.0)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shape_rectangles_map_canonical_spans_to_window_pixels() {
+        let rects = linux_shape_rectangles(&[99, 72, 144], false, (10.0, 20.0, 288.0, 198.0));
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].x(), rects[0].y(), rects[0].width(), rects[0].height()), (82, 119, 72, 1));
+
+        let mirrored = linux_shape_rectangles(&[99, 72, 144], true, (10.0, 20.0, 288.0, 198.0));
+        assert_eq!((mirrored[0].x(), mirrored[0].width()), (154, 72));
+
+        assert!(linux_shape_rectangles(&[], false, (0.0, 0.0, 288.0, 198.0)).is_empty());
     }
 }
