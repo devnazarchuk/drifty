@@ -1031,7 +1031,7 @@ impl PetDragSessionState {
         lease.lifetime.store(false, Ordering::Release);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
     fn set_grab(&mut self, lease: &PetDragLease, point: (f64, f64)) -> bool {
         if !self.is_current(lease) {
             return false;
@@ -1138,7 +1138,7 @@ pub(super) fn pet_geometry_transition_active() -> bool {
     PET_MODE_GEOMETRY_APPLYING.load(Ordering::Acquire)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(super) fn set_pet_drag_grab_point(lease: &PetDragLease, point: (f64, f64)) -> Result<(), String> {
     if PET_MODE_DRAG_SESSION.lock().unwrap_or_else(|error| error.into_inner()).set_grab(lease, point) {
         Ok(())
@@ -1255,7 +1255,7 @@ pub(super) fn pet_scene_to_window_position(
     }
 }
 
-fn set_pet_scene_position(
+pub(super) fn set_pet_scene_position(
     window: &WebviewWindow,
     position: LogicalPosition<f64>,
 ) -> Result<(), String> {

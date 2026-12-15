@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use tauri::{AppHandle, LogicalPosition, WebviewWindow};
 
-use super::pet_mode::{current_pet_logical_position, current_pet_render_geometry, emit_pet_drag_event, probe_pet_drop_plan, PetDragLease};
+use super::pet_mode::{current_pet_logical_position, current_pet_render_geometry, emit_pet_drag_event, probe_pet_drop_plan, set_pet_scene_position, PetDragLease};
 #[cfg(not(target_os = "macos"))]
 use super::pet_mode::pet_scene_to_window_position;
 #[cfg(target_os = "windows")]
@@ -47,7 +47,7 @@ enum PetPanelGestureEvent {
     StrokeDetected,
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PetPanelPressEnd {
     Released,
@@ -91,7 +91,7 @@ impl PetPanelGestureState {
         }
     }
 
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     fn observe_windows_press(
         &mut self,
         elapsed_ms: u64,
@@ -107,7 +107,7 @@ impl PetPanelGestureState {
         }
     }
 
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     fn finish_mouse_press(
         &mut self,
         explicit_mouse: bool,
@@ -601,7 +601,7 @@ pub(super) struct PetPanelMouseDownAnchor {
     dpi: f64,
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn pet_mouse_down_anchor(
     pointer_type: Option<&str>,
     client: (f64, f64),
@@ -682,17 +682,38 @@ pub(super) fn capture_pet_panel_mouse_down(
             },
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        if pointer_type != Some("mouse") {
+            return Ok(None);
+        }
+        super::pet_mode::run_pet_native_transaction(
+            window,
+            "pet_panel::capture_mouse_down_linux",
+            move |window| {
+                let origin = current_pet_logical_position(&window)?;
+                let dpi = window.scale_factor().map_err(|error| error.to_string())?;
+                pet_mouse_down_anchor(
+                    Some("mouse"),
+                    client,
+                    (origin.x * dpi, origin.y * dpi),
+                    dpi,
+                    current_pet_render_geometry(),
+                )
+            },
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (window, client, pointer_type);
         Ok(None)
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 const PET_WINDOWS_BUTTON_OBSERVE_GRACE_MS: u64 = 250;
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn pet_windows_press_end(
     held: bool,
     cancelled: bool,
@@ -713,7 +734,7 @@ fn pet_windows_press_end(
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn pet_drag_origin_at_dpi(
     logical_grab_offset: (f64, f64),
     mouse: (f64, f64),
@@ -1171,7 +1192,295 @@ pub(super) fn perform_pet_panel_drag(
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Track the real pointer on Linux through the pet window's own GTK events.
+/// Wayland gives clients no global cursor or button state, so samples arrive
+/// as button/motion signals on the input-shaped surface itself; the shared
+/// gesture machine then classifies tap vs stroke vs drag like on Windows.
+#[cfg(target_os = "linux")]
+pub(super) fn perform_pet_panel_drag(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    start_client_x: f64,
+    start_client_y: f64,
+    pickup_delay_ms: u64,
+    mouse_down: Option<PetPanelMouseDownAnchor>,
+    lease: &PetDragLease,
+) -> Result<PetPanelDragOutcome, String> {
+    use gtk::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError};
+    use std::sync::{Arc, Mutex};
+    use tauri::LogicalPosition;
+
+    const MAIN_THREAD_TIMEOUT: Duration = Duration::from_millis(250);
+    const MAX_GESTURE_DURATION: Duration = Duration::from_secs(120);
+
+    #[derive(Clone, Copy)]
+    enum PointerEvent {
+        Down { x: f64, y: f64 },
+        Move { x: f64, y: f64, held: bool },
+        Up { x: f64, y: f64 },
+    }
+
+    let explicit_mouse = mouse_down.is_some();
+    let scale_factor = window.scale_factor().map_err(|error| error.to_string())?;
+    let start_pointer = if let Some(anchor) = &mouse_down {
+        anchor.physical_down
+    } else {
+        let origin = current_pet_logical_position(window)?;
+        (
+            (origin.x + start_client_x) * scale_factor,
+            (origin.y + start_client_y) * scale_factor,
+        )
+    };
+    let canonical_grab = if let Some(anchor) = &mouse_down {
+        anchor.canonical_grab
+    } else {
+        current_pet_render_geometry()
+            .canonical_point_at_window((start_client_x, start_client_y))
+    };
+    super::pet_mode::set_pet_drag_grab_point(lease, canonical_grab)?;
+
+    let gesture_started = Instant::now();
+    let mut shake_detector = PetShakeDetector::default();
+    shake_detector.observe(
+        0,
+        start_pointer.0 / scale_factor,
+        start_pointer.1 / scale_factor,
+    );
+
+    // Forward the surface's own pointer signals into the gesture loop.
+    let latest_pointer = Arc::new(Mutex::new(start_pointer));
+    let (event_sender, event_receiver) = channel::<PointerEvent>();
+    let handler_ids: Arc<Mutex<Vec<gtk::glib::SignalHandlerId>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let handler_ids = Arc::clone(&handler_ids);
+        let latest = Arc::clone(&latest_pointer);
+        let window_for_signals = window.clone();
+        let (installed_sender, installed_receiver) = sync_channel::<Result<(), String>>(1);
+        app.run_on_main_thread(crate::panic_guard::contained("pet_panel::install_linux_drag_signals", move || {
+            let result = (|| -> Result<(), String> {
+                let gtk_window = window_for_signals
+                    .gtk_window()
+                    .map_err(|error| error.to_string())?;
+                let global = |window: &WebviewWindow, local: (f64, f64)| {
+                    let scene = current_pet_logical_position(window)
+                        .unwrap_or_else(|_| LogicalPosition::new(0.0, 0.0));
+                    let origin = pet_scene_to_window_position(window, scene);
+                    let dpi = window.scale_factor().unwrap_or(1.0);
+                    (origin.x * dpi + local.0, origin.y * dpi + local.1)
+                };
+                let press_window = window_for_signals.clone();
+                let press_latest = Arc::clone(&latest);
+                let press_sender = event_sender.clone();
+                let press_id = gtk_window.connect_button_press_event(move |_, event| {
+                    if event.button() == 1 {
+                        let point = global(&press_window, event.position());
+                        if let Ok(mut latest) = press_latest.lock() {
+                            *latest = point;
+                        }
+                        let _ = press_sender.send(PointerEvent::Down { x: point.0, y: point.1 });
+                    }
+                    gtk::glib::Propagation::Proceed
+                });
+                let motion_window = window_for_signals.clone();
+                let motion_latest = Arc::clone(&latest);
+                let motion_sender = event_sender.clone();
+                let motion_id = gtk_window.connect_motion_notify_event(move |_, event| {
+                    let point = global(&motion_window, event.position());
+                    if let Ok(mut latest) = motion_latest.lock() {
+                        *latest = point;
+                    }
+                    let held = event.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK);
+                    let _ = motion_sender.send(PointerEvent::Move { x: point.0, y: point.1, held });
+                    gtk::glib::Propagation::Proceed
+                });
+                let release_window = window_for_signals.clone();
+                let release_latest = Arc::clone(&latest);
+                let release_sender = event_sender.clone();
+                let release_id = gtk_window.connect_button_release_event(move |_, event| {
+                    if event.button() == 1 {
+                        let point = global(&release_window, event.position());
+                        if let Ok(mut latest) = release_latest.lock() {
+                            *latest = point;
+                        }
+                        let _ = release_sender.send(PointerEvent::Up { x: point.0, y: point.1 });
+                    }
+                    gtk::glib::Propagation::Proceed
+                });
+                if let Ok(mut ids) = handler_ids.lock() {
+                    ids.extend([press_id, motion_id, release_id]);
+                }
+                drop(event_sender);
+                Ok(())
+            })();
+            let _ = installed_sender.send(result);
+        }))
+        .map_err(|error| error.to_string())?;
+        installed_receiver
+            .recv_timeout(MAIN_THREAD_TIMEOUT)
+            .map_err(|_| "Linux drag signal installation timed out".to_string())??;
+    }
+
+    let apply_in_flight = Arc::new(AtomicBool::new(false));
+    let dispatch_apply = |wait_for_completion: bool| -> Result<(), String> {
+        if apply_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(());
+        }
+        let flag = Arc::clone(&apply_in_flight);
+        let latest = Arc::clone(&latest_pointer);
+        let window_for_apply = window.clone();
+        let apply_lease = lease.clone();
+        let completion = if wait_for_completion {
+            Some(sync_channel::<()>(1))
+        } else {
+            None
+        };
+        let completion_sender = completion.as_ref().map(|(sender, _)| sender.clone());
+        app.run_on_main_thread(crate::panic_guard::contained("pet_panel::perform_pet_panel_drag_linux", move || {
+            if apply_lease.ensure_current().is_ok() {
+                if let Ok(pointer) = latest.lock() {
+                    let dpi = window_for_apply.scale_factor().unwrap_or(scale_factor);
+                    let offset = current_pet_render_geometry().window_point_for_canonical(canonical_grab);
+                    let target = LogicalPosition::new(pointer.0 / dpi - offset.0, pointer.1 / dpi - offset.1);
+                    if target.x.is_finite() && target.y.is_finite() {
+                        let _ = set_pet_scene_position(&window_for_apply, target);
+                    }
+                }
+            }
+            flag.store(false, Ordering::Release);
+            if let Some(sender) = completion_sender {
+                let _ = sender.send(());
+            }
+        }))
+        .map_err(|error| {
+            apply_in_flight.store(false, Ordering::Release);
+            error.to_string()
+        })?;
+        if let Some((_, receiver)) = completion {
+            let _ = receiver.recv_timeout(MAIN_THREAD_TIMEOUT);
+        }
+        Ok(())
+    };
+
+    let mut gesture = PetPanelGestureState::Pending;
+    let mut pickup_started_at: Option<Instant> = None;
+    let pickup_delay = Duration::from_millis(pickup_delay_ms.min(500));
+    let mut last_probe_at = Instant::now();
+    let mut held = explicit_mouse;
+    let mut observed_button_held = explicit_mouse;
+
+    let outcome = (|| -> Result<PetPanelDragOutcome, String> {
+        loop {
+            lease.ensure_current()?;
+            match event_receiver.recv_timeout(Duration::from_millis(4)) {
+                Ok(PointerEvent::Down { x, y }) => {
+                    held = true;
+                    observed_button_held = true;
+                    if let Ok(mut latest) = latest_pointer.lock() {
+                        *latest = (x, y);
+                    }
+                }
+                Ok(PointerEvent::Move { x, y, held: move_held }) => {
+                    held = move_held;
+                    observed_button_held |= move_held;
+                    if let Ok(mut latest) = latest_pointer.lock() {
+                        *latest = (x, y);
+                    }
+                }
+                Ok(PointerEvent::Up { x, y }) => {
+                    held = false;
+                    if let Ok(mut latest) = latest_pointer.lock() {
+                        *latest = (x, y);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let pointer = *latest_pointer
+                .lock()
+                .map_err(|_| "Linux drag pointer lock is unavailable".to_string())?;
+            let elapsed_ms = gesture_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            if held {
+                shake_detector.observe(elapsed_ms, pointer.0 / scale_factor, pointer.1 / scale_factor);
+            }
+            let dx = pointer.0 - start_pointer.0;
+            let dy = pointer.1 - start_pointer.1;
+            let samples: Vec<_> = shake_detector.samples.iter().copied().collect();
+            let stroking = pet_stroke_detected(&samples);
+            match gesture.observe_windows_press(elapsed_ms, dx, dy, stroking, false) {
+                Some(PetPanelGestureEvent::StrokeDetected) => {
+                    pickup_started_at = None;
+                    emit_pet_drag_event(window, lease, "pet-mode-stroke-detected", true)?;
+                }
+                Some(PetPanelGestureEvent::DragStarted) => {
+                    pickup_started_at = Some(Instant::now());
+                    emit_pet_drag_event(window, lease, "pet-mode-drag-start", true)?;
+                }
+                None => {}
+            }
+            if pickup_started_at.is_some_and(|started_at| started_at.elapsed() >= pickup_delay) {
+                gesture.begin_following_pointer();
+            }
+            if gesture == PetPanelGestureState::Dragging {
+                dispatch_apply(false)?;
+                if last_probe_at.elapsed() >= Duration::from_millis(40) {
+                    last_probe_at = Instant::now();
+                    if let Ok(pos) = current_pet_logical_position(window) {
+                        if let Ok(plan) = probe_pet_drop_plan(app, window, pos, false) {
+                            let _ = emit_pet_drag_event(window, lease, "pet-mode-drag-probe", &plan);
+                        }
+                    }
+                }
+            }
+
+            let press_end = pet_windows_press_end(held, false, observed_button_held, elapsed_ms, explicit_mouse);
+            if press_end.is_some() || gesture_started.elapsed() >= MAX_GESTURE_DURATION {
+                if press_end.is_some_and(|end| {
+                    gesture.finish_mouse_press(explicit_mouse, dx, dy, end).is_some()
+                }) {
+                    emit_pet_drag_event(window, lease, "pet-mode-drag-start", true)?;
+                }
+                if gesture.moved() {
+                    gesture.begin_following_pointer();
+                    let drain_deadline = Instant::now() + MAIN_THREAD_TIMEOUT;
+                    while apply_in_flight.load(Ordering::Acquire) && Instant::now() < drain_deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    lease.ensure_current()?;
+                    dispatch_apply(true)?;
+                }
+                break;
+            }
+        }
+        Ok(PetPanelDragOutcome {
+            moved: gesture.moved(),
+            shake_detected: gesture.moved() && shake_detector.detected(),
+            stroke_detected: gesture.stroke_detected(),
+        })
+    })();
+
+    // Detach the forwarding handlers before the webview keeps the surface.
+    {
+        let handler_ids = Arc::clone(&handler_ids);
+        let window_for_disconnect = window.clone();
+        let _ = app.run_on_main_thread(crate::panic_guard::contained("pet_panel::remove_linux_drag_signals", move || {
+            if let Ok(gtk_window) = window_for_disconnect.gtk_window() {
+                if let Ok(mut ids) = handler_ids.lock() {
+                    for id in std::mem::take(&mut *ids) {
+                        gtk_window.disconnect(id);
+                    }
+                }
+            }
+        }));
+    }
+    outcome
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(super) fn perform_pet_panel_drag(
     _app: &AppHandle,
     window: &WebviewWindow,
