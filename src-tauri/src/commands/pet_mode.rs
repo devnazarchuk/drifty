@@ -78,7 +78,7 @@ const PET_MODE_INTERVENTION_RUN_DECELERATION_MAX_SECONDS: f64 = 0.160;
 const PET_MODE_INTERVENTION_RUN_ACCELERATION_MAX_RATIO: f64 = 0.08;
 const PET_MODE_INTERVENTION_RUN_DECELERATION_MAX_RATIO: f64 = 0.20;
 const PET_MODE_INTERVENTION_RUN_START_DELAY_MS: u64 = 34;
-const PET_MODE_WALK_SPEED: f64 = 20.8;
+pub(super) const PET_MODE_WALK_SPEED: f64 = 20.8;
 const PET_MODE_ENTRY_SPEED: f64 = PET_MODE_WALK_SPEED * 1.2;
 // Manual drops get one compact, same-level walk. At the approved walk speed
 // this is just over four seconds, long enough to read without becoming roam.
@@ -125,7 +125,7 @@ const PET_MODE_CARRY_YANK_DISTANCE: f64 = 34.0;
 // Short enough that fighting the cat always wins quickly.
 const PET_MODE_CARRY_MAX_GRIP_MS: f64 = 420.0;
 const PET_MODE_RUN_MAX_SECONDS: f64 = 6.0;
-const PET_MODE_WALK_MAX_SECONDS: f64 = 60.0;
+pub(super) const PET_MODE_WALK_MAX_SECONDS: f64 = 60.0;
 // Shortest trip the cat animates at full motion; keeps tiny nudges legible.
 const PET_MODE_MIN_MOVEMENT_SECONDS: f64 = 0.18;
 const PET_MODE_AUTONOMOUS_ROAM_PURPOSE: &str = "autonomous_roam";
@@ -1614,6 +1614,8 @@ pub fn setup_pet_mode_window(app: &tauri::App) -> tauri::Result<()> {
     }
     install_pet_hit_region_monitor(app.handle())
         .map_err(|error| tauri::Error::Io(std::io::Error::other(error)))?;
+    #[cfg(target_os = "linux")]
+    super::pet_workspace_follow::install(app.handle());
     let hit_region_window = window.clone();
     window.on_window_event(move |event| {
         crate::panic_guard::contain_panic("pet_mode::pet_window_event", || {
@@ -4981,7 +4983,7 @@ fn calculate_pet_home_position(monitor: &Monitor) -> LogicalPosition<f64> {
     calculate_pet_home_position_with_nudge(None, monitor)
 }
 
-fn calculate_pet_home_position_with_nudge(
+pub(super) fn calculate_pet_home_position_with_nudge(
     app: Option<&AppHandle>,
     monitor: &Monitor,
 ) -> LogicalPosition<f64> {
@@ -6173,7 +6175,7 @@ fn pet_mode_core_graphics_cursor_point(
     )
 }
 
-fn animate_pet_window_toward(
+pub(super) fn animate_pet_window_toward(
     window: &WebviewWindow,
     target: LogicalPosition<f64>,
     speed: f64,
@@ -6628,7 +6630,7 @@ fn should_animate_to_target(kind: PetModeTargetKind, preview: bool) -> bool {
     preview || kind != PetModeTargetKind::Fallback
 }
 
-fn resolve_pet_home_monitor(app: &AppHandle) -> Option<Monitor> {
+pub(super) fn resolve_pet_home_monitor(app: &AppHandle) -> Option<Monitor> {
     if PET_MODE_PREFERRED_POSITION
         .lock()
         .map(|position| position.is_some())

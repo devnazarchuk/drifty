@@ -32,6 +32,8 @@ mod pet_hit_region;
 mod aux_layer_shell;
 #[cfg(target_os = "linux")]
 mod pet_layer_shell;
+#[cfg(target_os = "linux")]
+mod pet_workspace_follow;
 mod pet_mode;
 mod pet_mode_startup;
 mod pet_mode_ax_control_veto;
