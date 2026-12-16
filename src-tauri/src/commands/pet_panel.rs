@@ -1522,7 +1522,9 @@ pub(super) fn perform_pet_panel_drag(
                 gesture.begin_following_pointer();
             }
             if gesture == PetPanelGestureState::Dragging {
-                dispatch_apply(false)?;
+                // Motion handlers already move the surface synchronously on the
+                // GTK thread, so the worker only owns probing here. A second
+                // writer would race the handler and make the drag jump/lag.
                 if last_probe_at.elapsed() >= Duration::from_millis(40) {
                     last_probe_at = Instant::now();
                     if let Ok(pos) = current_pet_logical_position(window) {
@@ -1542,6 +1544,9 @@ pub(super) fn perform_pet_panel_drag(
                 }
                 if gesture.moved() {
                     gesture.begin_following_pointer();
+                    // Apply one final position on the main thread so the saved
+                    // scene position matches the last pointer sample even if a
+                    // GTK motion handler was starved at release time.
                     let drain_deadline = Instant::now() + MAIN_THREAD_TIMEOUT;
                     while apply_in_flight.load(Ordering::Acquire) && Instant::now() < drain_deadline {
                         std::thread::sleep(Duration::from_millis(1));
