@@ -1165,7 +1165,7 @@ pub async fn tracker_get_projects(
     async_runtime::spawn_blocking(move || {
         controller
             .get_projects(&app)
-            .map_err(|error| error.to_string())
+            .map_err(crate::tracker::storage_health::activity_read_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1503,7 +1503,7 @@ pub async fn tracker_get_team_projects(
     async_runtime::spawn_blocking(move || {
         controller
             .get_team_projects(&app)
-            .map_err(|error| error.to_string())
+            .map_err(crate::tracker::storage_health::activity_read_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1583,7 +1583,7 @@ pub async fn tracker_get_project_pass_runs(
     async_runtime::spawn_blocking(move || {
         controller
             .get_project_pass_runs(&app, query.day, query.start, query.end)
-            .map_err(|error| error.to_string())
+            .map_err(crate::tracker::storage_health::activity_read_error)
     })
     .await
     .map_err(|error| error.to_string())?

@@ -149,7 +149,7 @@ import { consumePostUpdateRelaunchFocusPending, fallbackUpdatePolicy } from "./f
 import { useDeveloperPreReleaseUpdateController } from "./features/updates/useDeveloperPreReleaseUpdateController";
 import { AppStatusNotice, buildLatestBuildStatusNotice, buildManualUpdateStatusNotice } from "./features/updates/AppUpdateStatusNotice";
 import { trackerClient } from "./lib/api/trackerClient";
-import { isTrackerDatabaseUnavailable, retryTrackerDatabaseRead } from "./lib/api/trackerErrors";
+import { isTrackerDatabaseUnavailable, retryTrackerDatabaseRead, subscribeToTrackerDatabaseRead } from "./lib/api/trackerErrors";
 import { accessibilityClient } from "./lib/api/accessibilityClient";
 import type { HostPlatform } from "./lib/api/accessibilityClient";
 import { shouldUsePreviewData } from "./lib/api/previewData";
@@ -9584,6 +9584,7 @@ function AppBody({ localization }: { readonly localization: LocalizationControll
   // One-shot: "AI setup" on the Projects page lands on the Intelligence tab.
   const projectClassification = useProjectClassification({
     tracker: trackerClient,
+    subscribeToDatabaseRead: shouldBlockLocalTrackerAccess ? undefined : subscribeToTrackerDatabaseRead,
     selectedDayRange,
     startOfDayMinutes,
     insightRange: { start: insightRange.start, end: insightRange.end },

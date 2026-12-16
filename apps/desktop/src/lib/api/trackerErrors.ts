@@ -19,6 +19,19 @@ export async function retryTrackerDatabaseRead<T>(read: () => Promise<T>, isCurr
   return read();
 }
 
+export type SubscribeToDatabaseRead = (listener: (startedAt: number) => void) => () => void;
+const databaseReadListeners = new Set<(startedAt: number) => void>();
+
+export const subscribeToTrackerDatabaseRead: SubscribeToDatabaseRead = (listener) => {
+  databaseReadListeners.add(listener);
+  return () => { databaseReadListeners.delete(listener); };
+};
+
+/** Only called for a native result from a guarded activity read. */
+export function confirmTrackerDatabaseRead(startedAt: number): void {
+  for (const listener of databaseReadListeners) listener(startedAt);
+}
+
 export class TrackerInvokeError extends Error {
   readonly code: typeof TRACKER_DATABASE_UNAVAILABLE | null;
 

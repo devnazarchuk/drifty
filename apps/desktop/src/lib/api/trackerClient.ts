@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { feedbackDiagnosticsInvokeCommands } from "./feedbackDiagnosticsClient";
-import { TrackerInvokeError } from "./trackerErrors";
+import { confirmTrackerDatabaseRead, TrackerInvokeError } from "./trackerErrors";
 import { screenContextPolicyChanging } from "./screenContextPolicyEvents";
 import { DEFAULT_EXCLUDED_APPS, restoreCompactTimeline } from "@drifty/domain";
 import type {
@@ -232,7 +232,9 @@ export const trackerClient: TrackerApi = {
   },
   async getTimeline(query: TimelineQuery) {
     if (shouldUsePreviewData()) return previewTimeline(query);
+    const startedAt = performance.now();
     const result = await safeInvoke("tracker_get_timeline", { query });
+    if (Array.isArray(result)) confirmTrackerDatabaseRead(startedAt);
     return result ?? [];
   },
   async getCompactTimeline(query) {
@@ -292,7 +294,11 @@ export const trackerClient: TrackerApi = {
         segments,
       };
     }
+    const startedAt = performance.now();
     const result = await safeInvoke("tracker_get_live_tail", { query });
+    if (result && Array.isArray(result.segments) && result.trackerMode !== "unavailable") {
+      confirmTrackerDatabaseRead(startedAt);
+    }
     return result ?? {
       running: false,
       trackerMode: "unavailable",
