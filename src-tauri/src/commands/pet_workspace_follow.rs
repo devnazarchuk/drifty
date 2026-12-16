@@ -123,8 +123,12 @@ pub(super) fn install(app: &AppHandle) {
         let side = switch_side(previous, current);
         let app_for_reentry = app.clone();
         let window_for_reentry = window.clone();
+        let switch_generation = LAST_WORKSPACE.load(Ordering::Acquire);
         std::thread::spawn(move || {
             std::thread::sleep(REENTER_DELAY);
+            if LAST_WORKSPACE.load(Ordering::Acquire) != switch_generation {
+                return;
+            }
             if window_for_reentry.is_visible().unwrap_or(false) {
                 return;
             }
