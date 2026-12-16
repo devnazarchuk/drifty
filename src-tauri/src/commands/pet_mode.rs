@@ -1053,7 +1053,7 @@ impl Drop for PetDragLeaseGuard {
     }
 }
 
-fn pet_drag_is_active() -> bool {
+pub(super) fn pet_drag_is_active() -> bool {
     let state = PET_MODE_DRAG_SESSION
         .lock()
         .unwrap_or_else(|error| error.into_inner());

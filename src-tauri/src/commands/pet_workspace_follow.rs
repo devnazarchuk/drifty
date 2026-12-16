@@ -117,6 +117,11 @@ pub(super) fn install(app: &AppHandle) {
         if !window.is_visible().unwrap_or(false) {
             continue;
         }
+        // Never yank the pet away mid-drag; the next poll will handle a real
+        // workspace change after the gesture ends.
+        if crate::commands::pet_mode::pet_drag_is_active() {
+            continue;
+        }
         // Hide immediately: the user has left the old view, so the cat
         // should not sit mid-screen on the new one.
         let _ = window.hide();
