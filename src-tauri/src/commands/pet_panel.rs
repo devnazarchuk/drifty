@@ -1229,10 +1229,11 @@ pub(super) fn perform_pet_panel_drag(
         anchor.physical_down
     } else {
         let scene = current_pet_logical_position(window)?;
-        let origin = pet_scene_to_window_position(window, scene);
+        let geometry = current_pet_render_geometry();
+        let window_origin = pet_scene_to_window_position(window, scene);
         (
-            (origin.x + start_client_x) * scale_factor,
-            (origin.y + start_client_y) * scale_factor,
+            (window_origin.x + geometry.left + start_client_x) * scale_factor,
+            (window_origin.y + geometry.top + start_client_y) * scale_factor,
         )
     };
     let canonical_grab = if let Some(anchor) = &mouse_down {
@@ -1255,7 +1256,9 @@ pub(super) fn perform_pet_panel_drag(
     // the GTK thread so the pet stays glued to the cursor; the worker loop
     // only classifies the gesture and owns pickup/release timing.
     let following = Arc::new(AtomicBool::new(false));
-    let grab_offset = current_pet_render_geometry().window_point_for_canonical(canonical_grab);
+    let grab_geometry = current_pet_render_geometry();
+    let grab_offset = grab_geometry.window_point_for_canonical(canonical_grab);
+    let grab_scene_inset = (grab_geometry.left, grab_geometry.top);
 
     // Events arrive window-local while the window itself is being moved.
     // Anchoring to the window origin captured once at gesture start keeps
@@ -1336,8 +1339,8 @@ pub(super) fn perform_pet_panel_drag(
                     if motion_following.load(Ordering::Relaxed) {
                         let dpi = motion_window.scale_factor().unwrap_or(1.0);
                         let target = LogicalPosition::new(
-                            point.0 / dpi - motion_offset.0,
-                            point.1 / dpi - motion_offset.1,
+                            point.0 / dpi - motion_offset.0 + grab_scene_inset.0,
+                            point.1 / dpi - motion_offset.1 + grab_scene_inset.1,
                         );
                         if target.x.is_finite() && target.y.is_finite() {
                             let _ = set_pet_scene_position(&motion_window, target);
@@ -1412,8 +1415,12 @@ pub(super) fn perform_pet_panel_drag(
             if apply_lease.ensure_current().is_ok() {
                 if let Ok(pointer) = latest.lock() {
                     let dpi = window_for_apply.scale_factor().unwrap_or(scale_factor);
-                    let offset = current_pet_render_geometry().window_point_for_canonical(canonical_grab);
-                    let target = LogicalPosition::new(pointer.0 / dpi - offset.0, pointer.1 / dpi - offset.1);
+                    let geometry = current_pet_render_geometry();
+                    let offset = geometry.window_point_for_canonical(canonical_grab);
+                    let target = LogicalPosition::new(
+                        pointer.0 / dpi - offset.0 + geometry.left,
+                        pointer.1 / dpi - offset.1 + geometry.top,
+                    );
                     if target.x.is_finite() && target.y.is_finite() {
                         let _ = set_pet_scene_position(&window_for_apply, target);
                     }
