@@ -18,6 +18,8 @@ const TAB_CLOSE_VERIFY_DELAY: Duration = Duration::from_millis(300);
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(in crate::commands) struct LinuxWindow {
     #[serde(default)]
+    pub address: String,
+    #[serde(default)]
     pub class: String,
     #[serde(default)]
     pub title: String,
@@ -111,6 +113,26 @@ fn hyprland_active_window() -> Result<Option<LinuxWindow>, String> {
     Ok(Some(window))
 }
 
+fn focus_window(window: &LinuxWindow) -> Result<(), ExtremeNudgeError> {
+    let selector = if !window.address.trim().is_empty() {
+        format!("address:{}", window.address)
+    } else if !window.class.trim().is_empty() {
+        format!("class:{}", window.class)
+    } else {
+        return Err(tab_not_found("linux_window_focus_unavailable"));
+    };
+    let output = crate::bounded_process::output(
+        Command::new("hyprctl").args(["dispatch", "focuswindow", &selector]),
+        HYPRCTL_TIMEOUT,
+    )
+    .map_err(|_| tab_not_found("linux_window_focus_unavailable"))?;
+    if !output.status.success() {
+        return Err(tab_not_found("linux_window_focus_unavailable"));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    Ok(())
+}
+
 /// The window a close or pet approach may act on: the target browser's window
 /// whose title matches the target site when a domain is known.
 pub(in crate::commands) fn find_target_window(
@@ -154,15 +176,31 @@ pub(super) fn close_frontmost_tab(
         .ok_or_else(|| tab_not_found("unsupported_browser"))?;
     let domain = target_domain(site_domain, site_url);
 
-    let active = hyprland_active_window()
+    let mut active = hyprland_active_window()
         .map_err(|_| tab_not_found("linux_active_window_unavailable"))?
         .ok_or_else(|| tab_not_found("linux_no_active_window"))?;
-    if !class_matches(&active.class, classes) {
-        return Err(tab_not_found("linux_browser_tab_not_frontmost"));
-    }
-    if let Some(domain) = &domain {
-        if !title_matches_domain(&active.title, domain) {
-            return Err(tab_not_found("linux_window_title_mismatch"));
+    let active_matches = class_matches(&active.class, classes)
+        && domain
+            .as_ref()
+            .map_or(true, |domain| title_matches_domain(&active.title, domain));
+
+    if !active_matches {
+        // The distracting browser window may exist but not be focused (common
+        // during an intervention when the pet just arrived). Focus the verified
+        // target window first; only then send the close key.
+        let target = find_target_window(Some(browser_name), browser_name, site_domain, site_url)
+            .ok_or_else(|| tab_not_found("linux_browser_tab_not_frontmost"))?;
+        focus_window(&target)?;
+        active = hyprland_active_window()
+            .map_err(|_| tab_not_found("linux_active_window_unavailable"))?
+            .ok_or_else(|| tab_not_found("linux_no_active_window"))?;
+        if !class_matches(&active.class, classes) {
+            return Err(tab_not_found("linux_browser_tab_not_frontmost"));
+        }
+        if let Some(domain) = &domain {
+            if !title_matches_domain(&active.title, domain) {
+                return Err(tab_not_found("linux_window_title_mismatch"));
+            }
         }
     }
 
@@ -192,6 +230,7 @@ mod tests {
 
     fn window(class: &str, title: &str) -> LinuxWindow {
         LinuxWindow {
+            address: "0xabc".to_string(),
             class: class.to_string(),
             title: title.to_string(),
             at: [0, 0],
@@ -220,6 +259,13 @@ mod tests {
     }
 
     #[test]
+    fn linux_focus_target_requires_a_selector() {
+        let mut target = window("", "YouTube");
+        target.address.clear();
+        assert!(focus_window(&target).is_err());
+    }
+
+    #[test]
     fn linux_clients_parse_hyprctl_geometry() {
         let windows: Vec<LinuxWindow> = serde_json::from_value(serde_json::json!([
             {
@@ -235,6 +281,7 @@ mod tests {
 
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].class, "zen");
+        assert_eq!(windows[0].address, "0xabc");
         assert_eq!(windows[0].at, [11, 40]);
         assert_eq!(windows[0].size, [1200, 900]);
     }
