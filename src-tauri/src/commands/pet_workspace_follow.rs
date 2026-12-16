@@ -46,9 +46,27 @@ fn hyprctl_json(args: &[&str]) -> Option<serde_json::Value> {
 }
 
 fn focused_workspace_id() -> Option<u64> {
-    let value = hyprctl_json(&["-j", "activeworkspace"])?;
-    let workspace: ActiveWorkspace = serde_json::from_value(value).ok()?;
-    Some(workspace.id)
+    if let Some(value) = hyprctl_json(&["-j", "activeworkspace"]) {
+        if let Ok(workspace) = serde_json::from_value::<ActiveWorkspace>(value) {
+            if workspace.id > 0 {
+                return Some(workspace.id);
+            }
+        }
+    }
+    let value = hyprctl_json(&["-j", "monitors"])?;
+    let monitors = value.as_array()?;
+    for monitor in monitors {
+        if monitor.get("focused").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if let Some(id) = monitor
+                .get("activeWorkspace")
+                .and_then(|ws| ws.get("id"))
+                .and_then(|id| id.as_u64())
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 /// Which screen edge a workspace switch came from, from the workspace ids.
