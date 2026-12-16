@@ -69,11 +69,48 @@ fn focused_workspace_id() -> Option<u64> {
     None
 }
 
-/// Which screen edge a workspace switch came from, from the workspace ids.
-/// A higher id means the user moved right/down in the default layout, so the
-/// pet enters from the right edge; lower ids enter from the left.
+/// Which screen edge a workspace switch came from. On Hyprland workspace
+/// numbers are arbitrary labels, so read the relative monitor/workspace
+/// position when it is available and use the id order only as a fallback.
 fn switch_side(previous: u64, current: u64) -> &'static str {
     if current >= previous { "right" } else { "left" }
+}
+
+fn workspace_center(workspace: &serde_json::Value) -> Option<(i64, i64)> {
+    let at = workspace.get("at")?.as_array()?;
+    let size = workspace.get("size")?.as_array()?;
+    let x = at.first()?.as_i64()? + size.first()?.as_i64()? / 2;
+    let y = at.get(1)?.as_i64()? + size.get(1)?.as_i64()? / 2;
+    Some((x, y))
+}
+
+fn switch_side_from_workspaces(
+    previous: u64,
+    current: u64,
+    workspaces: &serde_json::Value,
+) -> &'static str {
+    if let Some(items) = workspaces.as_array() {
+        let mut centers = items.iter().filter_map(|item| {
+            let id = item.get("id")?.as_u64()?;
+            let center = workspace_center(item)?;
+            Some((id, center))
+        });
+        if let (Some((_, from)), Some((_, to))) = (
+            centers.clone().find(|(id, _)| *id == previous),
+            centers.find(|(id, _)| *id == current),
+        ) {
+            if to.0 > from.0 {
+                return "right";
+            }
+            if to.0 < from.0 {
+                return "left";
+            }
+            if to.1 > from.1 {
+                return "right";
+            }
+        }
+    }
+    switch_side(previous, current)
 }
 
 /// Position the pet just off the chosen edge, ready to walk in.
@@ -125,7 +162,12 @@ pub(super) fn install(app: &AppHandle) {
         // Hide immediately: the user has left the old view, so the cat
         // should not sit mid-screen on the new one.
         let _ = window.hide();
-        let side = switch_side(previous, current);
+        let workspaces = hyprctl_json(&["-j", "workspaces"]);
+        let side = workspaces
+            .as_ref()
+            .map_or_else(|| switch_side(previous, current), |ws| {
+                switch_side_from_workspaces(previous, current, ws)
+            });
         let app_for_reentry = app.clone();
         let window_for_reentry = window.clone();
         let switch_generation = LAST_WORKSPACE.load(Ordering::Acquire);
@@ -174,12 +216,22 @@ pub(super) fn install(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{offscreen_entry_position, switch_side};
+    use super::{offscreen_entry_position, switch_side, switch_side_from_workspaces};
 
     #[test]
     fn higher_workspaces_enter_from_the_right() {
         assert_eq!(switch_side(1, 2), "right");
         assert_eq!(switch_side(3, 2), "left");
+    }
+
+    #[test]
+    fn workspace_geometry_decides_the_entry_side() {
+        let workspaces = serde_json::json!([
+            { "id": 7, "at": [0, 0], "size": [1920, 1080] },
+            { "id": 2, "at": [1920, 0], "size": [1920, 1080] }
+        ]);
+        assert_eq!(switch_side_from_workspaces(7, 2, &workspaces), "right");
+        assert_eq!(switch_side_from_workspaces(2, 7, &workspaces), "left");
     }
 
     #[test]
