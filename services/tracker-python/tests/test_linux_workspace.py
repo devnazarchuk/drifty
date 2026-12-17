@@ -13,6 +13,7 @@ if str(SERVICE_ROOT) not in sys.path:
 
 from app.tracker import linux_workspace, platform_workspace
 from app.tracker.capture_contract import LINUX_SESSION_LOCKED
+from app.tracker.linux_browser_proof import BrowserProof
 from app.tracker.linux_workspace import (
     LinuxWindow,
     browser_display_name,
@@ -212,6 +213,41 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.browser_name, "Firefox")
         self.assertEqual(snapshot.browser_automation_status, "unavailable")
         self.assertIsNotNone(snapshot.browser_automation_error)
+
+    def test_a_proven_browser_tab_fills_the_shared_site_fields(self) -> None:
+        proof = BrowserProof("Firefox", "example.com", "Docs", "https://www.example.com/docs")
+        snapshot = build_snapshot(
+            LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland"),
+            "2026-12-17T10:00:00+00:00",
+            None,
+            proof,
+        )
+        self.assertEqual(snapshot.browser_name, "Firefox")
+        self.assertEqual(snapshot.site_domain, "example.com")
+        self.assertEqual(snapshot.site_title, "Docs")
+        self.assertEqual(snapshot.site_url, "https://www.example.com/docs")
+        self.assertEqual(snapshot.site_source, "browser-extension")
+        self.assertEqual(snapshot.browser_automation_status, "granted")
+        self.assertEqual(snapshot.capture_confidence, 0.8)
+
+    def test_a_proof_cannot_label_a_non_browser_window(self) -> None:
+        proof = BrowserProof("Firefox", "example.com", "Docs", "https://example.com")
+        snapshot = build_snapshot(LinuxWindow("kitty", "shell", 1, "hyprland"), None, None, proof)
+        self.assertIsNone(snapshot.site_url)
+        self.assertEqual(snapshot.browser_automation_status, "not_applicable")
+
+    def test_current_snapshot_looks_for_a_proof_only_in_browsers(self) -> None:
+        window = LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland")
+        proof = BrowserProof("Firefox", "example.com", "Docs", "https://example.com")
+        with (
+            patch.object(linux_workspace, "read_session_locked", return_value=False),
+            patch.object(linux_workspace, "select_backend", return_value="hyprland"),
+            patch.object(linux_workspace, "read_hyprland_window", return_value=(window, None)),
+            patch.object(linux_workspace, "read_browser_proof", return_value=proof) as reader,
+        ):
+            snapshot = linux_workspace.current_snapshot()
+        reader.assert_called_once_with("firefox", "Docs — Mozilla Firefox", 1235)
+        self.assertEqual(snapshot.site_url, "https://example.com")
 
 
 class BrowserNameTests(unittest.TestCase):

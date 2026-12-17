@@ -25,12 +25,16 @@ from typing import Callable, Literal, Mapping
 
 from app.text_safety import replace_lone_surrogates
 from app.tracker.capture_contract import LINUX_SESSION_LOCKED, Snapshot, utc_now_iso
+from app.tracker.linux_browser_proof import BrowserProof, browser_metadata_from_proof, read_browser_proof
 
 HYPRCTL_TIMEOUT_SECONDS = 1.0
 LOCK_PROBE_TIMEOUT_SECONDS = 1.0
 _X11_MAX_PROPERTY_WORDS = 1024
 
 CaptureSource = Literal["hyprland", "x11-ewmh"]
+# A bridge title/family/PID proof is corroboration, not an HWND-local document
+# read, so it keeps the same reduced confidence as the Windows bridge path.
+_BRIDGE_PROOF_CONFIDENCE = 0.8
 
 
 @dataclass(frozen=True)
@@ -287,6 +291,7 @@ def build_snapshot(
     window: LinuxWindow | None,
     observed_at: str | None = None,
     capture_error: str | None = None,
+    browser_proof: BrowserProof | None = None,
 ) -> Snapshot:
     """Assemble the shared Snapshot shape from Linux capture results."""
     observed = observed_at or utc_now_iso()
@@ -301,6 +306,21 @@ def build_snapshot(
             frontmost_capture_error=capture_error or "No Linux foreground capture is available.",
         )
     browser = browser_display_name(window.app_name)
+    if browser_proof is not None and browser is None:
+        browser_proof = None
+    if browser_proof is None:
+        return Snapshot(
+            observed_at=observed,
+            app_name=window.app_name,
+            bundle_id=None,
+            window_title=window.window_title,
+            source=window.source,
+            frontmost_capture_source=window.source,
+            browser_name=browser,
+            browser_automation_status="unavailable" if browser else "not_applicable",
+            browser_automation_error="Browser page context is not captured on Linux yet." if browser else None,
+        )
+    metadata = browser_metadata_from_proof(browser_proof)
     return Snapshot(
         observed_at=observed,
         app_name=window.app_name,
@@ -308,9 +328,16 @@ def build_snapshot(
         window_title=window.window_title,
         source=window.source,
         frontmost_capture_source=window.source,
-        browser_name=browser,
-        browser_automation_status="unavailable" if browser else "not_applicable",
-        browser_automation_error="Browser page context is not captured on Linux yet." if browser else None,
+        browser_name=metadata.browser_name,
+        site_domain=metadata.site_domain,
+        site_title=metadata.site_title,
+        site_url=metadata.site_url,
+        youtube_video_id=metadata.youtube_video_id,
+        youtube_playlist_id=metadata.youtube_playlist_id,
+        youtube_is_shorts=metadata.youtube_is_shorts,
+        site_source="browser-extension",
+        capture_confidence=_BRIDGE_PROOF_CONFIDENCE,
+        browser_automation_status=metadata.browser_automation_status,
     )
 
 
@@ -367,11 +394,14 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     backend = select_backend()
     if backend == "hyprland":
         window, error = read_hyprland_window()
-        return build_snapshot(window, observed_at, error)
-    if backend == "x11":
+    elif backend == "x11":
         window, error = read_x11_window()
-        return build_snapshot(window, observed_at, error)
-    return build_snapshot(None, observed_at, "No Hyprland or X11 session detected.")
+    else:
+        return build_snapshot(None, observed_at, "No Hyprland or X11 session detected.")
+    proof = None
+    if window is not None and browser_display_name(window.app_name):
+        proof = read_browser_proof(window.app_name, window.window_title, window.pid)
+    return build_snapshot(window, observed_at, error, proof)
 
 
 def _clean_text(value: object) -> str | None:
