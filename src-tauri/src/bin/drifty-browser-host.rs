@@ -473,10 +473,10 @@ mod linux_manifests {
     const HOST_NAME: &str = "so.drifty.browser_bridge";
     const DESCRIPTION: &str = "Drifty local browser activity bridge";
     const FIREFOX_EXTENSION_ID: &str = "browser-bridge@drifty.so";
-    /// The only Chrome extension origin published in this repository. Update
-    /// it if the bridge extension ships under a different ID.
-    const CHROME_EXTENSION_ORIGIN: &str =
-        "chrome-extension://neihkehcijfcfplmfomahlimejiiledi/";
+    /// Derived from the public `key` in extensions/browser-bridge/manifest.json.
+    /// Keep both in sync: the ID is fixed so an unpacked build has a stable
+    /// origin in the native messaging manifests.
+    const CHROME_EXTENSION_ORIGIN: &str = "chrome-extension://ckicgbfoifnogcffhhokpfkbmfkadaah/";
 
     #[derive(Clone, Copy)]
     enum Browser {

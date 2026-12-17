@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Drifty Browser Bridge",
+  "version": "1.0.0",
+  "description": "Shares the active local tab with the Drifty native host. No network access.",
+  "permissions": ["tabs", "nativeMessaging"],
+  "background": { "scripts": ["background.js"] },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser-bridge@drifty.so",
+      "strict_min_version": "115.0"
+    }
+  }
+}

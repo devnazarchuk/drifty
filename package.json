@@ -21,6 +21,7 @@
     "test:domain": "vitest run --config packages/domain/vitest.config.ts",
     "typecheck": "npm --prefix apps/desktop run typecheck",
     "test:python": "node scripts/run-python-tests.mjs",
+    "test:extension": "node --test extensions/browser-bridge/*.test.mjs",
     "test:rust": "node scripts/run-rust-tests.mjs",
     "tauri:dev": "node scripts/run-tauri.mjs dev",
     "tauri:dev:isolated": "sh scripts/tauri-dev-isolated.sh",
@@ -31,7 +32,7 @@
     "lint": "eslint apps/desktop/src packages/domain/src packages/charts/src --max-warnings 0 && npm run check:design-tokens",
     "check:design-tokens": "node scripts/design-token-guard.mjs",
     "test:web": "npm run test:domain && npm --prefix apps/desktop run test -- --run",
-    "test": "npm run test:web && npm run test:python && npm run test:rust"
+    "test": "npm run test:web && npm run test:extension && npm run test:python && npm run test:rust"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",

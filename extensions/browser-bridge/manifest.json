@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Drifty Browser Bridge",
+  "version": "1.0.0",
+  "description": "Shares the active local tab with the Drifty native host. No network access.",
+  "permissions": ["tabs", "nativeMessaging"],
+  "background": { "service_worker": "background.js" },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu9XznrOuKhta1HbFdz5l66OVvLfghnLxwHXpfpjSWgwcrUdDYqFeZXxK+g8k+WwcLNe6MJVlDD2TkZenSvOkp/AH2KmcRv0pposv3MKV73yivTqGIbji1+M13/nkFvGainDq9I+tk/R26TiZVX6S0cMLjMfWTfL78u2TU3TDcJfpjz7259eSmuIuul1pp2dVhcRHRRNmm++GnFnTxXGtMUIj8igRAW0znA8h6Og8hhPoGUDLsImYHtEC94lTx8LQiX872rYHeXLBCoVfwe9QWCioDM/ahxsZ8WQKno43h3gzZP6Yl0DN0qS4Nq6dmGEAl9LS250B2mLtV4XaS0xgWwIDAQAB"
+}
