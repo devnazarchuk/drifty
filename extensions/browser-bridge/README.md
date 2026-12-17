@@ -17,8 +17,9 @@ npm run build:browser-host
 src-tauri/target/release/drifty-browser-host --install-manifests
 ```
 
-The second command writes manifests for Firefox, Chrome and Chromium under
-`$XDG_CONFIG_HOME` (or `~/.config`) and embeds the host's absolute path. It
+The second command writes manifests for Firefox (also used by Zen, Floorp and
+other Gecko forks) under `~/.mozilla`, and for Chrome, Chromium and Brave under
+`$XDG_CONFIG_HOME` (or `~/.config`). It embeds the host's absolute path and
 refuses to overwrite a manifest that points to another executable.
 
 ## Load the extension
@@ -34,9 +35,11 @@ refuses to overwrite a manifest that points to another executable.
 Firefox needs its own manifest because it uses a different background key and a
 fixed add-on id. Copy this directory somewhere stable, replace `manifest.json`
 with `manifest-firefox.json`, then load the copied `manifest.json` from
-`about:debugging#/runtime/this-firefox` (*Load Temporary Add-on*). Temporary
-add-ons are removed when the browser restarts; a persistent install would need
-a signed build, which this repository does not ship.
+`about:debugging#/runtime/this-firefox` (*Load Temporary Add-on*). Temporary add-ons are
+removed when the browser restarts; a persistent install would need a signed
+build, which this repository does not ship. Some Gecko builds restrict native
+messaging for temporary add-ons; if `connectNative` fails, use a signed build
+or a browser that accepts unpacked Chromium extensions.
 
 ## Check that it works
 
@@ -58,8 +61,9 @@ the browser. The host deletes its snapshot when the native port closes.
 
 ## Scope
 
-Manifest registration covers Firefox, Chrome and Chromium. Brave, Edge and
-other Chromium products use different config directories and are not claimed
-yet. The extension sends the tab title, URL, domain, tab id and browser window
+Manifest registration covers Firefox (and Gecko forks such as Zen that read
+`~/.mozilla`), Chrome, Chromium and Brave. Edge, Vivaldi, Opera and Flatpak
+builds use other locations and are not claimed yet. The extension sends the
+tab title, URL, domain, tab id and browser window
 id; the Rust proof additionally checks the focused window's class, pid and
 `/proc/<pid>/exe` before that URL becomes a site visit.

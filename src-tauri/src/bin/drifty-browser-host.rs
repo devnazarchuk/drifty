@@ -468,7 +468,7 @@ fn run() -> io::Result<()> {
 mod linux_manifests {
     use super::{write_json_atomic, xdg_base_home};
     use serde::Serialize;
-    use std::{env, fs, io, path::PathBuf};
+    use std::{env, ffi::OsStr, fs, io, path::PathBuf};
 
     const HOST_NAME: &str = "so.drifty.browser_bridge";
     const DESCRIPTION: &str = "Drifty local browser activity bridge";
@@ -483,23 +483,20 @@ mod linux_manifests {
         Firefox,
         Chrome,
         Chromium,
+        Brave,
     }
 
     impl Browser {
-        const ALL: [Self; 3] = [Self::Firefox, Self::Chrome, Self::Chromium];
+        const ALL: [Self; 4] = [Self::Firefox, Self::Chrome, Self::Chromium, Self::Brave];
 
-        fn config_directory(self) -> &'static str {
-            match self {
-                Self::Firefox => "mozilla",
-                Self::Chrome => "google-chrome",
-                Self::Chromium => "chromium",
-            }
-        }
-
-        fn manifest_directory(self) -> &'static str {
+        /// Per-user manifest location below the browser's config root. Firefox
+        /// and its forks (including Zen) share one root at `~/.mozilla`.
+        fn browser_directory(self) -> &'static str {
             match self {
                 Self::Firefox => "native-messaging-hosts",
-                Self::Chrome | Self::Chromium => "NativeMessagingHosts",
+                Self::Chrome => "google-chrome/NativeMessagingHosts",
+                Self::Chromium => "chromium/NativeMessagingHosts",
+                Self::Brave => "BraveSoftware/Brave-Browser/NativeMessagingHosts",
             }
         }
     }
@@ -521,7 +518,9 @@ mod linux_manifests {
     fn manifest(host: &std::path::Path, browser: Browser) -> Manifest<'_> {
         let (allowed_extensions, allowed_origins) = match browser {
             Browser::Firefox => (Some([FIREFOX_EXTENSION_ID]), None),
-            Browser::Chrome | Browser::Chromium => (None, Some([CHROME_EXTENSION_ORIGIN])),
+            Browser::Chrome | Browser::Chromium | Browser::Brave => {
+                (None, Some([CHROME_EXTENSION_ORIGIN]))
+            }
         };
         Manifest {
             name: HOST_NAME,
@@ -533,20 +532,34 @@ mod linux_manifests {
         }
     }
 
-    fn manifest_path_in(config_home: &std::path::Path, browser: Browser) -> PathBuf {
-        config_home
-            .join(browser.config_directory())
-            .join(browser.manifest_directory())
+    fn manifest_path_in(root: &std::path::Path, browser: Browser) -> PathBuf {
+        root.join(browser.browser_directory())
             .join(format!("{HOST_NAME}.json"))
     }
 
+    fn manifest_path_with_roots(
+        browser: Browser,
+        xdg_config_home: Option<&OsStr>,
+        home: Option<&OsStr>,
+    ) -> io::Result<PathBuf> {
+        // Firefox still reads `~/.mozilla/native-messaging-hosts` on Linux,
+        // including Firefox forks such as Zen that keep a separate profile
+        // directory. Chromium products follow XDG instead.
+        let root = match browser {
+            Browser::Firefox => xdg_base_home(None, home, ".mozilla")?,
+            Browser::Chrome | Browser::Chromium | Browser::Brave => {
+                xdg_base_home(xdg_config_home, home, ".config")?
+            }
+        };
+        Ok(manifest_path_in(&root, browser))
+    }
+
     fn manifest_path(browser: Browser) -> io::Result<PathBuf> {
-        let config_home = xdg_base_home(
+        manifest_path_with_roots(
+            browser,
             env::var_os("XDG_CONFIG_HOME").as_deref(),
             env::var_os("HOME").as_deref(),
-            ".config",
-        )?;
-        Ok(manifest_path_in(&config_home, browser))
+        )
     }
 
     /// Only a manifest with our name and our absolute executable path counts as
@@ -636,7 +649,7 @@ mod linux_manifests {
 
         #[test]
         fn chrome_manifests_use_the_chrome_origin() {
-            for browser in [Browser::Chrome, Browser::Chromium] {
+            for browser in [Browser::Chrome, Browser::Chromium, Browser::Brave] {
                 let value =
                     serde_json::to_value(manifest(Path::new("/opt/drifty-browser-host"), browser))
                         .expect("serialize");
@@ -647,18 +660,28 @@ mod linux_manifests {
 
         #[test]
         fn manifest_dirs_use_the_browser_specific_layout() {
-            let home = Path::new("/home/qa/.config");
+            let home = OsStr::new("/home/qa");
+            let xdg = OsStr::new("/home/qa/custom-config");
+            let file = "so.drifty.browser_bridge.json";
+            // Firefox and Zen ignore XDG_CONFIG_HOME for native messaging.
             assert_eq!(
-                manifest_path_in(home, Browser::Firefox),
-                home.join("mozilla/native-messaging-hosts/so.drifty.browser_bridge.json")
+                manifest_path_with_roots(Browser::Firefox, Some(xdg), Some(home)).expect("path"),
+                Path::new("/home/qa/.mozilla/native-messaging-hosts").join(file)
             );
             assert_eq!(
-                manifest_path_in(home, Browser::Chrome),
-                home.join("google-chrome/NativeMessagingHosts/so.drifty.browser_bridge.json")
+                manifest_path_with_roots(Browser::Chrome, Some(xdg), Some(home)).expect("path"),
+                Path::new("/home/qa/custom-config/google-chrome/NativeMessagingHosts").join(file)
             );
             assert_eq!(
-                manifest_path_in(home, Browser::Chromium),
-                home.join("chromium/NativeMessagingHosts/so.drifty.browser_bridge.json")
+                manifest_path_with_roots(Browser::Chromium, Some(xdg), Some(home)).expect("path"),
+                Path::new("/home/qa/custom-config/chromium/NativeMessagingHosts").join(file)
+            );
+            assert_eq!(
+                manifest_path_with_roots(Browser::Brave, Some(xdg), Some(home)).expect("path"),
+                Path::new(
+                    "/home/qa/custom-config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+                )
+                .join(file)
             );
         }
 
