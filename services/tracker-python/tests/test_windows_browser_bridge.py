@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -98,6 +99,7 @@ class WindowsBrowserBridgeTests(unittest.TestCase):
         )
         self.assertIsNone(read_browser_bridge_metadata("Firefox", FOREGROUND_URL, self.path, NOW))
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows local app data path")
     def test_uses_the_per_user_local_app_data_path(self) -> None:
         self.assertEqual(
             browser_bridge_snapshot_path({"LOCALAPPDATA": r"C:\Users\qa\AppData\Local"}),
@@ -105,6 +107,36 @@ class WindowsBrowserBridgeTests(unittest.TestCase):
             / "so.drifty.windows"
             / "browser-bridge"
             / "active-tab.json",
+        )
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux XDG state path")
+class LinuxBrowserBridgePathTests(unittest.TestCase):
+    def test_uses_xdg_state_home_when_absolute(self) -> None:
+        self.assertEqual(
+            browser_bridge_snapshot_path(
+                {"XDG_STATE_HOME": "/tmp/drifty-state", "HOME": "/home/qa"}
+            ),
+            Path("/tmp/drifty-state") / "drifty" / "browser-bridge" / "active-tab.json",
+        )
+
+    def test_falls_back_to_home_for_a_relative_xdg_state_home(self) -> None:
+        self.assertEqual(
+            browser_bridge_snapshot_path(
+                {"XDG_STATE_HOME": "relative-state", "HOME": "/home/qa"}
+            ),
+            Path("/home/qa/.local/state") / "drifty" / "browser-bridge" / "active-tab.json",
+        )
+
+    def test_returns_none_without_an_absolute_home(self) -> None:
+        self.assertIsNone(browser_bridge_snapshot_path({"HOME": "relative-home"}))
+
+    def test_override_still_wins(self) -> None:
+        self.assertEqual(
+            browser_bridge_snapshot_path(
+                {"DRIFTY_BROWSER_BRIDGE_DIR": "/tmp/custom", "HOME": "/home/qa"}
+            ),
+            Path("/tmp/custom") / "active-tab.json",
         )
 
 

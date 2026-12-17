@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
@@ -30,11 +31,26 @@ _CHROMIUM_APP_NAMES: Final = frozenset(
 )
 
 
+def _linux_bridge_snapshot_path(values: dict[str, str]) -> Path | None:
+    """Mirror the host's XDG state directory, with the XDG absolute-path rule."""
+    state_home = values.get("XDG_STATE_HOME")
+    if state_home and Path(state_home).is_absolute():
+        root = Path(state_home)
+    else:
+        home = values.get("HOME")
+        if not home or not Path(home).is_absolute():
+            return None
+        root = Path(home) / ".local" / "state"
+    return root / "drifty" / "browser-bridge" / "active-tab.json"
+
+
 def browser_bridge_snapshot_path(environment: dict[str, str] | None = None) -> Path | None:
     values = os.environ if environment is None else environment
     override = values.get("DRIFTY_BROWSER_BRIDGE_DIR")
     if override:
         return Path(override) / "active-tab.json"
+    if sys.platform == "linux":
+        return _linux_bridge_snapshot_path(values)
     local_app_data = values.get("LOCALAPPDATA")
     if not local_app_data:
         return None

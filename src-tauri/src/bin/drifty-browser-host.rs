@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -104,16 +105,65 @@ struct BridgePaths {
     command_result: PathBuf,
 }
 
+/// XDG base directory lookup shared by the bridge state dir and the browser
+/// manifest dirs: an absolute explicit value wins, otherwise $HOME/fallback.
+fn xdg_base_home(
+    explicit: Option<&OsStr>,
+    home: Option<&OsStr>,
+    fallback: &str,
+) -> io::Result<PathBuf> {
+    if let Some(value) = explicit {
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            return Ok(path);
+        }
+    }
+    let home = PathBuf::from(home.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "HOME is not available")
+    })?);
+    if !home.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HOME is not absolute",
+        ));
+    }
+    Ok(home.join(fallback))
+}
+
+fn default_bridge_directory() -> io::Result<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let root = env::var_os("LOCALAPPDATA").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not available")
+        })?;
+        Ok(PathBuf::from(root)
+            .join("so.drifty.windows")
+            .join("browser-bridge"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Ok(xdg_base_home(
+            env::var_os("XDG_STATE_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
+            ".local/state",
+        )?
+        .join("drifty")
+        .join("browser-bridge"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no default browser bridge directory on this platform",
+        ))
+    }
+}
+
 fn bridge_paths() -> io::Result<BridgePaths> {
     let directory = if let Some(value) = env::var_os("DRIFTY_BROWSER_BRIDGE_DIR") {
         PathBuf::from(value)
     } else {
-        let root = env::var_os("LOCALAPPDATA").ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not available")
-        })?;
-        PathBuf::from(root)
-            .join("so.drifty.windows")
-            .join("browser-bridge")
+        default_bridge_directory()?
     };
     Ok(BridgePaths {
         snapshot: directory.join("active-tab.json"),
@@ -410,7 +460,237 @@ fn run() -> io::Result<()> {
     clear_snapshot(&paths.snapshot)
 }
 
+/// Linux native messaging registration. The host knows its own absolute path,
+/// which a static manifest cannot: browsers require it and there is no Linux
+/// installer yet. Registration is explicit rather than done at every launch so
+/// writing into browser config directories stays a user-initiated action.
+#[cfg(target_os = "linux")]
+mod linux_manifests {
+    use super::{write_json_atomic, xdg_base_home};
+    use serde::Serialize;
+    use std::{env, fs, io, path::PathBuf};
+
+    const HOST_NAME: &str = "so.drifty.browser_bridge";
+    const DESCRIPTION: &str = "Drifty local browser activity bridge";
+    const FIREFOX_EXTENSION_ID: &str = "browser-bridge@drifty.so";
+    /// The only Chrome extension origin published in this repository. Update
+    /// it if the bridge extension ships under a different ID.
+    const CHROME_EXTENSION_ORIGIN: &str =
+        "chrome-extension://neihkehcijfcfplmfomahlimejiiledi/";
+
+    #[derive(Clone, Copy)]
+    enum Browser {
+        Firefox,
+        Chrome,
+        Chromium,
+    }
+
+    impl Browser {
+        const ALL: [Self; 3] = [Self::Firefox, Self::Chrome, Self::Chromium];
+
+        fn config_directory(self) -> &'static str {
+            match self {
+                Self::Firefox => "mozilla",
+                Self::Chrome => "google-chrome",
+                Self::Chromium => "chromium",
+            }
+        }
+
+        fn manifest_directory(self) -> &'static str {
+            match self {
+                Self::Firefox => "native-messaging-hosts",
+                Self::Chrome | Self::Chromium => "NativeMessagingHosts",
+            }
+        }
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Manifest<'a> {
+        name: &'static str,
+        description: &'static str,
+        path: &'a std::path::Path,
+        #[serde(rename = "type")]
+        transport: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_extensions: Option<[&'static str; 1]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_origins: Option<[&'static str; 1]>,
+    }
+
+    fn manifest(host: &std::path::Path, browser: Browser) -> Manifest<'_> {
+        let (allowed_extensions, allowed_origins) = match browser {
+            Browser::Firefox => (Some([FIREFOX_EXTENSION_ID]), None),
+            Browser::Chrome | Browser::Chromium => (None, Some([CHROME_EXTENSION_ORIGIN])),
+        };
+        Manifest {
+            name: HOST_NAME,
+            description: DESCRIPTION,
+            path: host,
+            transport: "stdio",
+            allowed_extensions,
+            allowed_origins,
+        }
+    }
+
+    fn manifest_path_in(config_home: &std::path::Path, browser: Browser) -> PathBuf {
+        config_home
+            .join(browser.config_directory())
+            .join(browser.manifest_directory())
+            .join(format!("{HOST_NAME}.json"))
+    }
+
+    fn manifest_path(browser: Browser) -> io::Result<PathBuf> {
+        let config_home = xdg_base_home(
+            env::var_os("XDG_CONFIG_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
+            ".config",
+        )?;
+        Ok(manifest_path_in(&config_home, browser))
+    }
+
+    /// Only a manifest with our name and our absolute executable path counts as
+    /// ours. A stale manifest pointing at another build is never overwritten
+    /// or deleted: the user can remove it explicitly after reviewing it.
+    fn manifest_is_ours(contents: &str, host: &std::path::Path) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(contents) else {
+            return false;
+        };
+        let expected_path = host.to_string_lossy();
+        value.get("name").and_then(|value| value.as_str()) == Some(HOST_NAME)
+            && value.get("path").and_then(|value| value.as_str()) == Some(expected_path.as_ref())
+    }
+
+    fn install() -> io::Result<()> {
+        let host = env::current_exe()?;
+        for browser in Browser::ALL {
+            let path = manifest_path(browser)?;
+            if let Ok(contents) = fs::read_to_string(&path) {
+                if !manifest_is_ours(&contents, &host) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!(
+                            "a foreign native messaging manifest already exists at {}",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            write_json_atomic(&path, &manifest(&host, browser))?;
+        }
+        Ok(())
+    }
+
+    fn uninstall() -> io::Result<()> {
+        let host = env::current_exe()?;
+        for browser in Browser::ALL {
+            let path = manifest_path(browser)?;
+            let contents = match fs::read_to_string(&path) {
+                Ok(contents) => contents,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if manifest_is_ours(&contents, &host) {
+                fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `None` means ordinary stdio host invocation: browsers start us without
+    /// arguments, so the manifest flags can never collide with browser traffic.
+    pub(super) fn maybe_handle(args: impl Iterator<Item = String>) -> Option<Result<(), String>> {
+        let args: Vec<String> = args.collect();
+        let action = match args.as_slice() {
+            [] => return None,
+            [flag] if flag == "--install-manifests" => install,
+            [flag] if flag == "--uninstall-manifests" => uninstall,
+            _ => {
+                return Some(Err(
+                    "usage: drifty-browser-host [--install-manifests|--uninstall-manifests]"
+                        .to_string(),
+                ))
+            }
+        };
+        Some(action().map_err(|error| error.to_string()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::path::Path;
+
+        #[test]
+        fn firefox_manifest_uses_the_firefox_extension_id() {
+            let value = serde_json::to_value(manifest(
+                Path::new("/opt/drifty-browser-host"),
+                Browser::Firefox,
+            ))
+            .expect("serialize");
+            assert_eq!(value["name"], HOST_NAME);
+            assert_eq!(value["path"], "/opt/drifty-browser-host");
+            assert_eq!(value["type"], "stdio");
+            assert_eq!(value["allowedExtensions"][0], FIREFOX_EXTENSION_ID);
+            assert!(value.get("allowedOrigins").is_none());
+        }
+
+        #[test]
+        fn chrome_manifests_use_the_chrome_origin() {
+            for browser in [Browser::Chrome, Browser::Chromium] {
+                let value =
+                    serde_json::to_value(manifest(Path::new("/opt/drifty-browser-host"), browser))
+                        .expect("serialize");
+                assert_eq!(value["allowedOrigins"][0], CHROME_EXTENSION_ORIGIN);
+                assert!(value.get("allowedExtensions").is_none());
+            }
+        }
+
+        #[test]
+        fn manifest_dirs_use_the_browser_specific_layout() {
+            let home = Path::new("/home/qa/.config");
+            assert_eq!(
+                manifest_path_in(home, Browser::Firefox),
+                home.join("mozilla/native-messaging-hosts/so.drifty.browser_bridge.json")
+            );
+            assert_eq!(
+                manifest_path_in(home, Browser::Chrome),
+                home.join("google-chrome/NativeMessagingHosts/so.drifty.browser_bridge.json")
+            );
+            assert_eq!(
+                manifest_path_in(home, Browser::Chromium),
+                home.join("chromium/NativeMessagingHosts/so.drifty.browser_bridge.json")
+            );
+        }
+
+        #[test]
+        fn ownership_check_rejects_foreign_and_unreadable_manifests() {
+            let host = Path::new("/opt/drifty-browser-host");
+            let ours =
+                serde_json::to_string(&manifest(host, Browser::Firefox)).expect("serialize");
+            assert!(manifest_is_ours(&ours, host));
+            let foreign = ours.replace("/opt/drifty-browser-host", "/opt/other/host");
+            assert!(!manifest_is_ours(&foreign, host));
+            assert!(!manifest_is_ours("not json", host));
+            assert!(!manifest_is_ours("{\"name\":\"so.drifty.browser_bridge\"}", host));
+        }
+
+        #[test]
+        fn only_manifest_flags_are_treated_as_commands() {
+            assert!(maybe_handle(std::iter::empty()).is_none());
+            assert!(maybe_handle(["active-tab".to_string()].into_iter()).is_some());
+        }
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = linux_manifests::maybe_handle(env::args().skip(1)) {
+        if let Err(error) = result {
+            eprintln!("Drifty Browser Bridge manifest command failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(error) = run() {
         eprintln!("Drifty Browser Bridge host failed: {error}");
         std::process::exit(1);
@@ -427,6 +707,41 @@ mod tests {
             pending_command: directory.join("pending-command.json"),
             command_result: directory.join("command-result.json"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_base_home_prefers_an_absolute_explicit_value() {
+        assert_eq!(
+            xdg_base_home(
+                Some(OsStr::new("/tmp/drifty-state")),
+                Some(OsStr::new("/home/qa")),
+                ".local/state"
+            )
+            .expect("absolute XDG value"),
+            Path::new("/tmp/drifty-state")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_base_home_falls_back_for_a_relative_explicit_value() {
+        assert_eq!(
+            xdg_base_home(
+                Some(OsStr::new("relative-state")),
+                Some(OsStr::new("/home/qa")),
+                ".local/state"
+            )
+            .expect("HOME fallback"),
+            Path::new("/home/qa/.local/state")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_base_home_requires_an_absolute_home() {
+        assert!(xdg_base_home(None, None, ".local/state").is_err());
+        assert!(xdg_base_home(None, Some(OsStr::new("relative-home")), ".local/state").is_err());
     }
 
     fn active_message(sequence: u64, url: &str, domain: &str) -> Vec<u8> {

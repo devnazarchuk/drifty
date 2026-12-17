@@ -26,18 +26,22 @@ export function browserHostOutputPath(release, environment = process.env) {
       ? configuredTargetDirectory
       : resolve(repoRoot, configuredTargetDirectory)
     : resolve(repoRoot, "src-tauri", "target");
-  return resolve(
-    targetDirectory,
-    release ? "release" : "debug",
-    "drifty-browser-host.exe",
-  );
+  const binary = process.platform === "win32"
+    ? "drifty-browser-host.exe"
+    : "drifty-browser-host";
+  return resolve(targetDirectory, release ? "release" : "debug", binary);
 }
 
 function main() {
   const release = process.argv.includes("--release");
 
-  if (process.platform !== "win32" || process.arch !== "x64") {
-    throw new Error("The Browser Bridge host must be built natively on Windows x64.");
+  // Native messaging needs the host built on the same machine and architecture
+  // as the browser. Windows installers bundle it; on Linux it is built locally
+  // and registered with `drifty-browser-host --install-manifests`.
+  const supported =
+    process.arch === "x64" && (process.platform === "win32" || process.platform === "linux");
+  if (!supported) {
+    throw new Error("The Browser Bridge host must be built natively on Windows or Linux x64.");
   }
 
   const args = [
