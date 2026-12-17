@@ -4,9 +4,11 @@ use thiserror::Error;
 const BACKEND_SM_APP_SERVICE: &str = "smAppService";
 #[cfg(target_os = "windows")]
 const BACKEND_REGISTRY_RUN_KEY: &str = "registryRunKey";
+#[cfg(target_os = "linux")]
+const BACKEND_XDG_AUTOSTART: &str = "xdg-autostart";
 #[cfg(target_os = "windows")]
 const WINDOWS_BACKGROUND_ARG: &str = "--background";
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 const BACKEND_UNSUPPORTED: &str = "unsupported";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -16,7 +18,7 @@ pub enum StartupOpenAtLoginStatus {
     NotRegistered,
     RequiresApproval,
     NotFound,
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     Unsupported,
 }
 
@@ -41,6 +43,12 @@ enum StartupOpenAtLoginError {
     #[cfg(target_os = "windows")]
     #[error("registry Run key {operation} failed: {message}")]
     Registry {
+        operation: &'static str,
+        message: String,
+    },
+    #[cfg(target_os = "linux")]
+    #[error("XDG autostart {operation} failed: {message}")]
+    XdgAutostart {
         operation: &'static str,
         message: String,
     },
@@ -75,7 +83,18 @@ fn current_open_at_login_response() -> StartupOpenAtLoginResponse {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+fn current_open_at_login_response() -> StartupOpenAtLoginResponse {
+    let status = xdg_autostart::status();
+    StartupOpenAtLoginResponse {
+        success: true,
+        enabled: status == StartupOpenAtLoginStatus::Enabled,
+        status,
+        backend: BACKEND_XDG_AUTOSTART,
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn current_open_at_login_response() -> StartupOpenAtLoginResponse {
     unsupported_response()
 }
@@ -128,7 +147,19 @@ fn set_open_at_login_enabled(
     Ok(current_open_at_login_response())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+fn set_open_at_login_enabled(
+    enabled: bool,
+) -> Result<StartupOpenAtLoginResponse, StartupOpenAtLoginError> {
+    if enabled {
+        xdg_autostart::register()?;
+    } else {
+        xdg_autostart::unregister()?;
+    }
+    Ok(current_open_at_login_response())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn set_open_at_login_enabled(
     _enabled: bool,
 ) -> Result<StartupOpenAtLoginResponse, StartupOpenAtLoginError> {
@@ -474,7 +505,231 @@ mod windows_run_key {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Per-user XDG autostart entry. Keeps the same user-visible contract as the
+/// macOS and Windows login items: our own file, a status that tells the UI
+/// whether it is ours/enabled, and no touching a foreign file at the same
+/// well-known name. The entry launches Drifty normally (matching macOS
+/// MainApp), so it does not depend on Windows-only --background semantics.
+#[cfg(target_os = "linux")]
+mod xdg_autostart {
+    use super::{StartupOpenAtLoginError, StartupOpenAtLoginStatus};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const ENTRY_NAME: &str = "so.drifty.desktop";
+
+    fn config_home() -> PathBuf {
+        // XDG_CONFIG_HOME must be absolute; fall back to $HOME/.config when it
+        // is unset or relative, the same rule the XDG base directory spec uses.
+        if let Some(value) = std::env::var_os("XDG_CONFIG_HOME") {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                return path;
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config");
+        }
+        PathBuf::from(".config")
+    }
+
+    fn entry_path() -> PathBuf {
+        config_home().join("autostart").join(ENTRY_NAME)
+    }
+
+    fn quoted_command(exe: &Path) -> String {
+        format!("\"{}\"", exe.display())
+    }
+
+    fn entry_contents(exe: &Path) -> String {
+        format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Drifty\n\
+             Comment=Drifty time tracker\n\
+             Exec={}\n\
+             X-GNOME-Autostart-enabled=true\n\
+             Hidden=false\n",
+            quoted_command(exe)
+        )
+    }
+
+    /// Reads the first `Exec=` line. Only our quoted-exe shape is understood;
+    /// anything else counts as a foreign entry rather than being guessed at.
+    fn entry_exec<'a>(contents: &'a str) -> Option<&'a str> {
+        contents.lines().find_map(|line| line.strip_prefix("Exec="))
+    }
+
+    fn entry_disabled(contents: &str) -> bool {
+        let mut disabled = false;
+        for line in contents.lines() {
+            if let Some(value) = line.strip_prefix("Hidden=") {
+                disabled = value.trim().eq_ignore_ascii_case("true");
+            }
+            if let Some(value) = line.strip_prefix("X-GNOME-Autostart-enabled=") {
+                if value.trim().eq_ignore_ascii_case("false") {
+                    disabled = true;
+                }
+            }
+        }
+        disabled
+    }
+
+    fn paths_match(actual: &str, expected: &Path) -> bool {
+        let normalize = |path: &Path| {
+            std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        };
+        normalize(Path::new(actual)) == normalize(expected)
+    }
+
+    fn registered_target_matches(exec: &str, expected: &Path) -> bool {
+        let trimmed = exec.trim();
+        let Some(rest) = trimmed.strip_prefix('\"') else {
+            return false;
+        };
+        let Some((path, args)) = rest.split_once('\"') else {
+            return false;
+        };
+        // We never write arguments; an entry with them is not one we own.
+        if !args.trim().is_empty() {
+            return false;
+        }
+        paths_match(path, expected)
+    }
+
+    fn error(operation: &'static str, message: String) -> StartupOpenAtLoginError {
+        StartupOpenAtLoginError::XdgAutostart { operation, message }
+    }
+
+    pub fn status() -> StartupOpenAtLoginStatus {
+        let path = entry_path();
+        let Ok(contents) = fs::read_to_string(&path) else {
+            return StartupOpenAtLoginStatus::NotRegistered;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return StartupOpenAtLoginStatus::NotFound;
+        };
+        let Some(exec) = entry_exec(&contents) else {
+            return StartupOpenAtLoginStatus::NotFound;
+        };
+        if !registered_target_matches(exec, &exe) {
+            return StartupOpenAtLoginStatus::NotFound;
+        }
+        if entry_disabled(&contents) {
+            return StartupOpenAtLoginStatus::RequiresApproval;
+        }
+        StartupOpenAtLoginStatus::Enabled
+    }
+
+    pub fn register() -> Result<(), StartupOpenAtLoginError> {
+        let path = entry_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| error("create autostart directory", e.to_string()))?;
+        }
+        // Never replace an entry that belongs to another installation.
+        if let Ok(contents) = fs::read_to_string(&path) {
+            if let Some(exec) = entry_exec(&contents) {
+                let Ok(exe) = std::env::current_exe() else {
+                    return Err(error("locate current exe", "unavailable".into()));
+                };
+                if !registered_target_matches(exec, &exe) {
+                    return Err(error(
+                        "write login item",
+                        "an unrelated autostart entry already exists".into(),
+                    ));
+                }
+            } else {
+                return Err(error(
+                    "write login item",
+                    "an unrelated autostart entry already exists".into(),
+                ));
+            }
+        }
+        let exe = std::env::current_exe()
+            .map_err(|e| error("locate current exe", e.to_string()))?;
+        fs::write(&path, entry_contents(&exe))
+            .map_err(|e| error("write login item", e.to_string()))
+    }
+
+    pub fn unregister() -> Result<(), StartupOpenAtLoginError> {
+        let path = entry_path();
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(error("read login item", e.to_string())),
+        };
+        // A well-known name can point at a different Drifty install; never
+        // delete it unless the Exec value is ours.
+        let Some(exec) = entry_exec(&contents) else {
+            return Ok(());
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return Err(error("locate current exe", "unavailable".into()));
+        };
+        if registered_target_matches(exec, &exe) {
+            fs::remove_file(&path).map_err(|e| error("delete login item", e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn quoted_command_handles_paths_with_spaces() {
+            assert_eq!(
+                quoted_command(Path::new("/opt/My Apps/drifty")),
+                "\"/opt/My Apps/drifty\""
+            );
+        }
+
+        #[test]
+        fn entry_contents_is_a_valid_autostart_entry() {
+            let contents = entry_contents(Path::new("/usr/bin/drifty"));
+            assert!(contents.starts_with("[Desktop Entry]\n"));
+            assert!(contents.contains("Type=Application\n"));
+            assert!(contents.contains("Exec=\"/usr/bin/drifty\"\n"));
+            assert!(contents.contains("X-GNOME-Autostart-enabled=true\n"));
+        }
+
+        #[test]
+        fn parse_exec_ignores_comments_and_returns_the_command() {
+            let contents = "# Exec=/usr/bin/decoy\nExec=\"/usr/bin/drifty\"\nName=Drifty\n";
+            assert_eq!(entry_exec(contents), Some("\"/usr/bin/drifty\""));
+        }
+
+        #[test]
+        fn ownership_match_accepts_our_quoted_path_and_rejects_foreign() {
+            let exe = Path::new("/usr/bin/drifty");
+            assert!(registered_target_matches("\"/usr/bin/drifty\"", exe));
+            assert!(!registered_target_matches("\"/opt/other/drifty\"", exe));
+            assert!(!registered_target_matches("\"/usr/bin/drifty\" --background", exe));
+            assert!(!registered_target_matches("/usr/bin/drifty", exe));
+        }
+
+        #[test]
+        fn disabled_flag_maps_to_requires_approval() {
+            assert!(!entry_disabled("Hidden=false\nX-GNOME-Autostart-enabled=true\n"));
+            assert!(entry_disabled("Hidden=true\n"));
+            assert!(entry_disabled("X-GNOME-Autostart-enabled=false\n"));
+        }
+
+        #[test]
+        fn a_foreign_entry_is_not_reported_as_ours() {
+            let exe = Path::new("/home/user/.local/bin/drifty");
+            let foreign = "\"/home/user/other/drifty\"";
+            assert!(!registered_target_matches(foreign, exe));
+            assert!(registered_target_matches("\"/home/user/.local/bin/drifty\"", exe));
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn unsupported_response() -> StartupOpenAtLoginResponse {
     StartupOpenAtLoginResponse {
         success: false,
@@ -622,7 +877,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     #[test]
     fn unsupported_response_is_not_successful() {
         assert_eq!(
@@ -635,4 +890,5 @@ mod tests {
             }
         );
     }
+
 }
