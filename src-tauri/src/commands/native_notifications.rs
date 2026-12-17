@@ -11,7 +11,10 @@
 //!
 //! UNUserNotificationCenter needs the process to run from an app bundle. In
 //! plain `tauri dev` and on Windows every command reports `unavailable` and the
-//! renderer keeps the plugin path.
+//! renderer keeps the plugin path. On Linux a freedesktop daemon posts through
+//! notify-rust and click actions report back through the same event; the
+//! permission commands stay `unavailable` because freedesktop has no per-app
+//! permission API.
 //!
 //! macOS also refuses authorization outright to a bundle without a team
 //! signature (an ad-hoc signed development build): the request fails with
@@ -25,7 +28,7 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 /// Emitted to the renderer with the clicked notification's identifier.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 const NOTIFICATION_OPENED_EVENT: &str = "native-notification-opened";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -343,7 +346,124 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// freedesktop notifications (notify-rust over DBus). Unlike macOS there is no
+/// per-app permission to read or request, so the two authorization commands stay
+/// `unavailable` and the settings UI keeps its existing OS-settings shortcut.
+/// Posting still uses the native path: unlike the Tauri plugin this exposes the
+/// click action, so a day-review click can be counted and reveal the window.
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{
+        NativeNotificationAuthorization, NativeNotificationSendOutcome, NOTIFICATION_OPENED_EVENT,
+    };
+    use notify_rust::Notification;
+    use std::sync::OnceLock;
+    use tauri::{AppHandle, Emitter};
+
+    /// Installed during setup, before any notification can be clicked. The
+    /// click watcher threads use it to report the click and to bring a main
+    /// window that was closed to the menu bar back forward.
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    pub(super) fn authorization() -> NativeNotificationAuthorization {
+        NativeNotificationAuthorization::Unavailable
+    }
+
+    pub(super) fn request_authorization() -> NativeNotificationAuthorization {
+        NativeNotificationAuthorization::Unavailable
+    }
+
+    /// A stable id makes a later notification with the same identifier replace
+    /// the earlier one, matching the macOS request-identifier model. FNV-1a is
+    /// deterministic across builds and needs no extra dependency.
+    fn notification_id(identifier: &str) -> u32 {
+        let mut hash: u32 = 0x811c9dc5;
+        for byte in identifier.as_bytes() {
+            hash ^= u32::from(*byte);
+            hash = hash.wrapping_mul(0x01000193);
+        }
+        hash
+    }
+
+    /// notify-rust reports a dismissal as the pseudo-action "__closed"; only a
+    /// real activation counts as a click for the day-review analytics.
+    fn is_click(action: &str) -> bool {
+        action != "__closed"
+    }
+
+    pub(super) fn send(
+        identifier: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<NativeNotificationSendOutcome, String> {
+        let mut notification = Notification::new();
+        notification
+            .appname("Drifty")
+            .summary(title)
+            .body(body)
+            .action("default", "Open")
+            .id(notification_id(identifier));
+
+        // No daemon, or a daemon that rejects the notification: keep the
+        // renderer on the plugin path, the same fallback unsigned macOS builds
+        // and Windows use.
+        let Ok(handle) = notification.show() else {
+            return Ok(NativeNotificationSendOutcome::Unavailable);
+        };
+
+        let identifier = identifier.to_string();
+        std::thread::Builder::new()
+            .name("drifty-notification-click".to_string())
+            .spawn(move || {
+                handle.wait_for_action(|action| {
+                    if !is_click(action) {
+                        return;
+                    }
+                    let Some(app) = APP.get() else {
+                        return;
+                    };
+                    let _ = app.emit(NOTIFICATION_OPENED_EVENT, &identifier);
+                    let main_thread_app = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        crate::reveal_main_window(&main_thread_app)
+                    });
+                });
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(NativeNotificationSendOutcome::Sent)
+    }
+
+    pub(super) fn install_delegate(app: &AppHandle) {
+        // Setup calls this once; a second call is harmless.
+        let _ = APP.set(app.clone());
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn notification_ids_are_stable_and_distinguish_days() {
+            assert_eq!(
+                notification_id("day-review-2026-12-17"),
+                notification_id("day-review-2026-12-17")
+            );
+            assert_ne!(
+                notification_id("day-review-2026-12-17"),
+                notification_id("day-review-2026-12-18")
+            );
+        }
+
+        #[test]
+        fn only_an_activation_counts_as_a_click() {
+            assert!(is_click("default"));
+            assert!(is_click("open"));
+            assert!(!is_click("__closed"));
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::{NativeNotificationAuthorization, NativeNotificationSendOutcome};
     use tauri::AppHandle;

@@ -1056,6 +1056,7 @@ dependencies = [
  "libc",
  "log",
  "muda",
+ "notify-rust",
  "objc2",
  "objc2-app-kit",
  "objc2-core-graphics",
