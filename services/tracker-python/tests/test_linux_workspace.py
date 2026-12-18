@@ -27,6 +27,7 @@ from app.tracker.linux_workspace import (
     read_session_locked,
     read_x11_window,
     select_backend,
+    session_kind,
 )
 
 
@@ -40,6 +41,36 @@ class BackendSelectionTests(unittest.TestCase):
 
     def test_unavailable_without_a_session(self) -> None:
         self.assertEqual(select_backend({}), "unavailable")
+
+    def test_wayland_with_display_never_selects_x11(self) -> None:
+        # XWayland exports DISPLAY in every Wayland session. Reading it would
+        # attribute native Wayland windows to whatever X11 window is left.
+        env = {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0"}
+        self.assertEqual(select_backend(env), "unavailable")
+
+    def test_wayland_display_wins_over_a_stale_x11_session_type(self) -> None:
+        env = {"XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0"}
+        self.assertEqual(session_kind(env), "wayland")
+        self.assertEqual(select_backend(env), "unavailable")
+
+    def test_hyprland_is_selected_in_a_wayland_session(self) -> None:
+        env = {
+            "XDG_SESSION_TYPE": "wayland",
+            "WAYLAND_DISPLAY": "wayland-1",
+            "DISPLAY": ":0",
+            "HYPRLAND_INSTANCE_SIGNATURE": "sig",
+        }
+        self.assertEqual(select_backend(env), "hyprland")
+
+    def test_explicit_x11_session_uses_ewmh(self) -> None:
+        env = {"XDG_SESSION_TYPE": "x11", "DISPLAY": ":0"}
+        self.assertEqual(session_kind(env), "x11")
+        self.assertEqual(select_backend(env), "x11")
+
+    def test_tty_session_is_unavailable(self) -> None:
+        env = {"XDG_SESSION_TYPE": "tty"}
+        self.assertEqual(session_kind(env), "unknown")
+        self.assertEqual(select_backend(env), "unavailable")
 
 
 class HyprlandParsingTests(unittest.TestCase):
@@ -160,7 +191,7 @@ class X11ReadTests(unittest.TestCase):
         )
         window, error = read_x11_window(display)
         self.assertIsNone(error)
-        self.assertEqual(window, LinuxWindow("firefox", "Docs", 1234, "x11-ewmh"))
+        self.assertEqual(window, LinuxWindow("firefox", "Docs", 1234, "x11-ewmh", "0x2a"))
         self.assertFalse(display.closed)
 
     def test_reports_no_active_window(self) -> None:
@@ -303,6 +334,20 @@ class SessionLockTests(unittest.TestCase):
         hyprland.assert_not_called()
         self.assertEqual(snapshot.app_name, "Unavailable")
         self.assertEqual(snapshot.frontmost_capture_error, LINUX_SESSION_LOCKED)
+
+    def test_unsupported_wayland_compositor_never_reads_x11(self) -> None:
+        with (
+            patch.object(linux_workspace, "read_session_locked", return_value=False),
+            patch.object(linux_workspace, "select_backend", return_value="unavailable"),
+            patch.object(linux_workspace, "session_kind", return_value="wayland"),
+            patch.object(linux_workspace, "read_x11_window") as x11,
+            patch.object(linux_workspace, "read_hyprland_window") as hyprland,
+        ):
+            snapshot = linux_workspace.current_snapshot()
+        x11.assert_not_called()
+        hyprland.assert_not_called()
+        self.assertEqual(snapshot.app_name, "Unavailable")
+        self.assertIn("Hyprland", snapshot.frontmost_capture_error or "")
 
 
 class PlatformDispatchTests(unittest.TestCase):

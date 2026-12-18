@@ -5,12 +5,14 @@ Two backends, chosen from the session environment:
 1. Hyprland (Wayland): ``hyprctl -j activewindow`` while
    ``HYPRLAND_INSTANCE_SIGNATURE`` is set.
 2. X11: the EWMH ``_NET_ACTIVE_WINDOW`` window read through libX11 (ctypes),
-   while ``DISPLAY`` is set.
+   only in a real X11 session.
 
-Anything else reports ``frontmost_capture_source="unavailable"`` with a typed
-error instead of borrowing the macOS capture. LibX11 and hyprctl are the only
-boundaries: identity parsing, title decoding and snapshot assembly stay pure so
-they are covered on any platform.
+``DISPLAY`` alone never selects X11: every Wayland session also exports
+``DISPLAY`` for XWayland, and XWayland cannot see native Wayland windows. A
+Wayland session without a supported compositor integration reports an honest
+unavailable snapshot instead of reading the X server or borrowing the macOS
+capture. LibX11 and hyprctl are the only boundaries: identity parsing, title
+decoding and snapshot assembly stay pure so they are covered on any platform.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from typing import Callable, Literal, Mapping
 from app.text_safety import replace_lone_surrogates
 from app.tracker.capture_contract import LINUX_SESSION_LOCKED, Snapshot, utc_now_iso
 from app.tracker.linux_browser_proof import BrowserProof, browser_metadata_from_proof, read_browser_proof
+from app.tracker.linux_identity import LinuxAppIdentity, resolve_app_identity
 
 HYPRCTL_TIMEOUT_SECONDS = 1.0
 LOCK_PROBE_TIMEOUT_SECONDS = 1.0
@@ -45,6 +48,9 @@ class LinuxWindow:
     window_title: str | None
     pid: int | None
     source: CaptureSource
+    # Compositor-native window identity (Hyprland address, X11 XID). Stable
+    # for the window's lifetime; the browser association learns it.
+    window_id: str | None = None
 
 
 # Desktop-file style window classes of the browsers this repository names
@@ -71,12 +77,38 @@ _LINUX_BROWSER_NAMES = {
 }
 
 
+SessionKind = Literal["wayland", "x11", "unknown"]
+
+
+def session_kind(env: Mapping[str, str] | None = None) -> SessionKind:
+    """The display session kind, for dispatch that must not guess.
+
+    ``WAYLAND_DISPLAY`` is authoritative evidence of a Wayland connection even
+    when ``XDG_SESSION_TYPE`` is missing or stale. ``DISPLAY`` is not evidence
+    of an X11 *session*: XWayland sets it inside Wayland sessions.
+    """
+    values = os.environ if env is None else env
+    session_type = (values.get("XDG_SESSION_TYPE") or "").strip().lower()
+    if session_type == "wayland" or values.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if session_type == "x11" or values.get("DISPLAY"):
+        return "x11"
+    return "unknown"
+
+
 def select_backend(env: Mapping[str, str] | None = None) -> Literal["hyprland", "x11", "unavailable"]:
     """Which capture backend this session supports, from its environment."""
     values = os.environ if env is None else env
+    # The Hyprland signature is direct evidence, stronger than the session
+    # type, and Hyprland is Wayland-only.
     if values.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return "hyprland"
-    if values.get("DISPLAY"):
+    kind = session_kind(values)
+    if kind == "wayland":
+        # Any other Wayland compositor must report unavailable rather than
+        # fall back to XWayland.
+        return "unavailable"
+    if kind == "x11" and values.get("DISPLAY"):
         return "x11"
     return "unavailable"
 
@@ -113,7 +145,11 @@ def parse_hyprland_activewindow(payload: object) -> LinuxWindow | None:
         app_name = process_name(pid)
     if not app_name:
         return None
-    return LinuxWindow(app_name=app_name, window_title=title, pid=pid, source="hyprland")
+    address = _clean_text(payload.get("address"))
+    return LinuxWindow(
+        app_name=app_name, window_title=title, pid=pid, source="hyprland",
+        window_id=address,
+    )
 
 
 def read_hyprland_window(
@@ -281,7 +317,10 @@ def read_x11_window(display: _X11Display | None = None) -> tuple[LinuxWindow | N
         title = parse_x11_text(display.text(window_id, "_NET_WM_NAME"))
         if not app_name:
             return None, "The active X11 window has no readable app identity."
-        return LinuxWindow(app_name=app_name, window_title=title, pid=pid, source="x11-ewmh"), None
+        return LinuxWindow(
+            app_name=app_name, window_title=title, pid=pid, source="x11-ewmh",
+            window_id=f"0x{window_id:x}",
+        ), None
     finally:
         if owned and display is not None:
             display.close()
@@ -292,6 +331,7 @@ def build_snapshot(
     observed_at: str | None = None,
     capture_error: str | None = None,
     browser_proof: BrowserProof | None = None,
+    identity: LinuxAppIdentity | None = None,
 ) -> Snapshot:
     """Assemble the shared Snapshot shape from Linux capture results."""
     observed = observed_at or utc_now_iso()
@@ -305,14 +345,18 @@ def build_snapshot(
             frontmost_capture_source="unavailable",
             frontmost_capture_error=capture_error or "No Linux foreground capture is available.",
         )
+    # Browser detection uses the raw window class; the recorded app name comes
+    # from the desktop entry so users do not see "firefox" or a Flatpak ID.
     browser = browser_display_name(window.app_name)
+    recorded_name = identity.app_name if identity is not None else window.app_name
+    recorded_bundle_id = identity.bundle_id if identity is not None else None
     if browser_proof is not None and browser is None:
         browser_proof = None
     if browser_proof is None:
         return Snapshot(
             observed_at=observed,
-            app_name=window.app_name,
-            bundle_id=None,
+            app_name=recorded_name,
+            bundle_id=recorded_bundle_id,
             window_title=window.window_title,
             source=window.source,
             frontmost_capture_source=window.source,
@@ -323,8 +367,8 @@ def build_snapshot(
     metadata = browser_metadata_from_proof(browser_proof)
     return Snapshot(
         observed_at=observed,
-        app_name=window.app_name,
-        bundle_id=None,
+        app_name=recorded_name,
+        bundle_id=recorded_bundle_id,
         window_title=window.window_title,
         source=window.source,
         frontmost_capture_source=window.source,
@@ -397,11 +441,24 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     elif backend == "x11":
         window, error = read_x11_window()
     else:
-        return build_snapshot(None, observed_at, "No Hyprland or X11 session detected.")
+        kind = session_kind()
+        if kind == "wayland":
+            message = (
+                "Wayland session detected, but active-window capture is only "
+                "implemented for Hyprland."
+            )
+        elif kind == "x11":
+            message = "An X11 session was detected, but its display is unavailable."
+        else:
+            message = "No supported Linux display session detected."
+        return build_snapshot(None, observed_at, message)
     proof = None
     if window is not None and browser_display_name(window.app_name):
         proof = read_browser_proof(window.app_name, window.window_title, window.pid)
-    return build_snapshot(window, observed_at, error, proof)
+    identity = (
+        resolve_app_identity(window.app_name, window.pid) if window is not None else None
+    )
+    return build_snapshot(window, observed_at, error, proof, identity)
 
 
 def _clean_text(value: object) -> str | None:
