@@ -5,7 +5,8 @@
     "targets": ["deb", "rpm", "appimage"],
     "externalBin": [
       "binaries/drifty-tracker",
-      "binaries/drifty-browser-host"
+      "binaries/drifty-browser-host",
+      "binaries/drifty-linux-idle"
     ],
     "resources": {
       "linux/gnome-extension/": "linux/gnome-extension/"

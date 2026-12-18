@@ -38,7 +38,8 @@ def proof_helper_path(env: Mapping[str, str] | None = None) -> Path | None:
     found = shutil.which(PROOF_HELPER_NAME)
     if found:
         return Path(found)
-    repo_root = Path(__file__).resolve().parents[3]
+    # services/tracker-python/app/tracker/linux_browser_proof.py -> repo root
+    repo_root = Path(__file__).resolve().parents[4]
     for profile in ("release", "debug"):
         candidate = repo_root / "src-tauri" / "target" / profile / PROOF_HELPER_NAME
         if candidate.is_file():

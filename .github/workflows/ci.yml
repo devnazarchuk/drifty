@@ -100,7 +100,7 @@ jobs:
           printf '<!doctype html><title>ci-stub</title>\n' > apps/desktop/dist/index.html
           # tauri.linux.conf.json declares these as externalBin; tests never
           # execute them. Real packages build both before `tauri build`.
-          for name in drifty-tracker drifty-browser-host; do
+          for name in drifty-tracker drifty-browser-host drifty-linux-idle; do
             printf '#!/bin/sh\nexit 0\n' > "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
             chmod +x "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
           done

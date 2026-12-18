@@ -71,6 +71,10 @@ libc = "0.2"
 # The desktop Secret Service (GNOME Keyring, KWallet, KeePassXC) over DBus.
 # crypto-rust keeps the session encryption pure Rust, without an OpenSSL link.
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# Idle detection through the standard ext-idle-notify-v1 Wayland protocol.
+# Python's stdlib has no Wayland client, so this one piece is native.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # Wayland layer shell for non-activating, independently positioned overlay windows.
 gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 gtk = "0.18"

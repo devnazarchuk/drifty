@@ -10,7 +10,12 @@ if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
 from app.tracker import idle
-from app.tracker.idle import parse_mutter_idle_seconds, parse_screensaver_dbus_idle_seconds
+from app.tracker.idle import (
+    parse_mutter_idle_seconds,
+    parse_screensaver_dbus_idle_seconds,
+    parse_wayland_idle_state,
+    wayland_idle_helper_path,
+)
 
 
 class MutterDbusParsingTests(unittest.TestCase):
@@ -91,8 +96,34 @@ class LinuxReaderSelectionTests(unittest.TestCase):
             patch.dict(idle.os.environ, {"WAYLAND_DISPLAY": "wayland-1"}, clear=True),
             patch.object(idle, "_make_mutter_idle_reader", return_value=None),
             patch.object(idle, "_make_screensaver_dbus_reader", return_value=None),
+            patch.object(idle, "_make_wayland_idle_helper_reader", return_value=None),
         ):
             self.assertIsNone(idle._make_linux_reader())
+
+    def test_the_wayland_idle_helper_is_opt_in(self) -> None:
+        sentinel = object()
+        base = {"WAYLAND_DISPLAY": "wayland-1"}
+        with (
+            patch.object(idle.sys, "platform", "linux"),
+            patch.dict(idle.os.environ, base, clear=True),
+            patch.object(idle, "_make_mutter_idle_reader", return_value=None),
+            patch.object(idle, "_make_screensaver_dbus_reader", return_value=None),
+            patch.object(idle, "_make_wayland_idle_helper_reader", return_value=sentinel) as helper,
+        ):
+            self.assertIsNone(idle._make_linux_reader())
+        helper.assert_not_called()
+        with (
+            patch.object(idle.sys, "platform", "linux"),
+            patch.dict(
+                idle.os.environ,
+                {**base, "DRIFTY_ENABLE_WAYLAND_IDLE_HELPER": "1"},
+                clear=True,
+            ),
+            patch.object(idle, "_make_mutter_idle_reader", return_value=None),
+            patch.object(idle, "_make_screensaver_dbus_reader", return_value=None),
+            patch.object(idle, "_make_wayland_idle_helper_reader", return_value=sentinel),
+        ):
+            self.assertIs(idle._make_linux_reader(), sentinel)
 
     def test_falls_back_to_the_screensaver_service(self) -> None:
         sentinel = object()
@@ -103,6 +134,96 @@ class LinuxReaderSelectionTests(unittest.TestCase):
             patch.object(idle, "_make_screensaver_dbus_reader", return_value=sentinel),
         ):
             self.assertIs(idle._make_linux_reader(), sentinel)
+
+
+class WaylandHelperStateTests(unittest.TestCase):
+    def test_extrapolates_from_the_last_event(self) -> None:
+        self.assertEqual(
+            parse_wayland_idle_state(
+                '{"available":true,"idle":true,"idleSeconds":1,"updatedAtMs":1000000}',
+                now_epoch_ms=1000500,
+            ),
+            1.5,
+        )
+
+    def test_a_resumed_seat_is_zero(self) -> None:
+        self.assertEqual(
+            parse_wayland_idle_state('{"available":true,"idle":false}', now_epoch_ms=5),
+            0.0,
+        )
+
+    def test_a_clock_before_the_event_does_not_go_negative(self) -> None:
+        self.assertEqual(
+            parse_wayland_idle_state(
+                '{"available":true,"idle":true,"idleSeconds":1,"updatedAtMs":1000000}',
+                now_epoch_ms=999000,
+            ),
+            1.0,
+        )
+
+    def test_rejects_unavailable_or_malformed_state(self) -> None:
+        for value in (
+            None, "", "not json", '{"available":false,"idle":true}',
+            '{"available":true}',
+            '{"available":true,"idle":true,"idleSeconds":-1,"updatedAtMs":1}',
+            '{"available":true,"idle":true,"idleSeconds":true,"updatedAtMs":1}',
+            '{"available":true,"idle":true,"idleSeconds":1}',
+        ):
+            self.assertIsNone(parse_wayland_idle_state(value, now_epoch_ms=1000), value)
+
+    def test_helper_path_override_must_exist(self) -> None:
+        self.assertIsNone(wayland_idle_helper_path({"DRIFTY_LINUX_IDLE_HELPER": "/nonexistent"}))
+
+
+class WaylandHelperProcessTests(unittest.TestCase):
+    def setUp(self) -> None:
+        idle._stop_wayland_idle_helper()
+
+    def tearDown(self) -> None:
+        idle._stop_wayland_idle_helper()
+
+    def test_reads_the_helper_state_file(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / "idle-helper"
+            state = Path(directory) / "state.json"
+            helper.write_text(
+                "#!/bin/sh\n"
+                "printf '{\"available\":true,\"idle\":true,\"idleSeconds\":1,\"updatedAtMs\":1000000}' > \"$2\"\n"
+                "chmod 600 \"$2\"\n"
+                "sleep 5\n",
+                encoding="utf-8",
+            )
+            helper.chmod(0o755)
+            reader = idle._make_wayland_idle_helper_reader(
+                helper=helper, state_path=state, clock=lambda: 1000.5
+            )
+            assert reader is not None
+            self.assertEqual(reader(), 1.5)
+            idle._stop_wayland_idle_helper()
+            # A dead helper must not keep returning its frozen last value.
+            self.assertEqual(reader(), -1.0)
+
+    def test_an_unsafe_state_file_is_refused(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / "idle-helper"
+            state = Path(directory) / "state.json"
+            helper.write_text(
+                "#!/bin/sh\n"
+                "printf '{\"available\":true,\"idle\":true,\"idleSeconds\":1,\"updatedAtMs\":1000000}' > \"$2\"\n"
+                "chmod 644 \"$2\"\n"
+                "sleep 5\n",
+                encoding="utf-8",
+            )
+            helper.chmod(0o755)
+            reader = idle._make_wayland_idle_helper_reader(
+                helper=helper, state_path=state, clock=lambda: 1000.5
+            )
+            assert reader is not None
+            self.assertEqual(reader(), -1.0)
 
 
 class DbusCapabilityTests(unittest.TestCase):

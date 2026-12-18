@@ -43,7 +43,11 @@ python3 -m venv .venv
 
 DRIFTY_TRACKER_BUILD_PYTHON="$PWD/.venv/bin/python" npm run build:tracker-sidecar
 npm run build:browser-host
+cargo build --manifest-path src-tauri/Cargo.toml --bin drifty-linux-idle
 ```
+
+Copy the idle helper to `src-tauri/binaries/drifty-linux-idle-<target-triple>`
+before a bundle build, like the browser host.
 
 `build:tracker-sidecar` writes
 `src-tauri/binaries/drifty-tracker-<target-triple>`; `build:browser-host`
@@ -110,6 +114,10 @@ On Wayland, log out and back in before GNOME loads a new extension.
 - No page-content context or browser-history container paths yet.
 - Screen context/Memory is not available on Linux.
 - Idle detection needs a desktop service: X11, GNOME (Mutter IdleMonitor) and
-  KDE (ScreenSaver idle) work; Hyprland currently reports idle detection
-  unavailable because `hypridle` does not expose idle time.
+  KDE (ScreenSaver idle) work. On Hyprland it is unavailable by default:
+  `hypridle` does not expose idle time, and Hyprland 0.57.2's
+  `ext-idle-notify-v1` emits periodic `resumed` events with no user input
+  (measured 2026-12-18). The experimental `drifty-linux-idle` helper can be
+  enabled with `DRIFTY_ENABLE_WAYLAND_IDLE_HELPER=1` for testing on other
+  compositors.
 - The tray needs an AppIndicator host (stock GNOME does not provide one).

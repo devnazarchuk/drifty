@@ -2116,6 +2116,20 @@ fn command_from_argv(argv: Vec<OsString>) -> Result<Command, TrackerError> {
             creation_time.to_string(),
         );
     }
+    #[cfg(target_os = "linux")]
+    {
+        // Tauri puts external binaries beside the app executable. The tracker
+        // finds the Wayland idle helper through this path instead of guessing
+        // a bundle layout; a source build still uses the repository target dir.
+        if let Ok(executable) = std::env::current_exe() {
+            if let Some(directory) = executable.parent() {
+                let helper = directory.join("drifty-linux-idle");
+                if helper.is_file() {
+                    command.env("DRIFTY_LINUX_IDLE_HELPER", helper);
+                }
+            }
+        }
+    }
     for (key, value) in crate::observability::tracker_sentry_env_vars() {
         command.env(key, value);
     }
