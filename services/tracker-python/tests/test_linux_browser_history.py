@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -57,6 +58,18 @@ class LinuxBrowserRootTests(unittest.TestCase):
         self.assertEqual(self._parts(roots["Firefox"])[-3:], ["tester", ".mozilla", "firefox"])
         self.assertEqual(self._parts(roots["Zen"])[-2:], ["tester", ".zen"])
         self.assertEqual(self._parts(roots["LibreWolf"])[-2:], ["tester", ".librewolf"])
+
+    def test_an_existing_container_root_is_preferred_over_a_missing_native_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            flatpak = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox"
+            flatpak.mkdir(parents=True)
+            roots = self._roots(home=home)
+            self.assertEqual(roots["Firefox"], flatpak)
+            # A native install, when present, keeps priority.
+            native = home / ".mozilla" / "firefox"
+            native.mkdir(parents=True)
+            self.assertEqual(self._roots(home=home)["Firefox"], native)
 
     def test_every_named_browser_has_a_history_root(self) -> None:
         roots = self._roots()
