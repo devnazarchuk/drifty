@@ -73,7 +73,14 @@ declared as `externalBin`, so both must exist for the target triple first.
 
 - `.deb`/`.rpm`: installed by the package manager; update them through it.
 - AppImage: the only Linux format Tauri's updater can update in place. A Linux
-  update feed (`latest-linux.json`) is not published yet.
+  update feed (`latest-linux.json`) is not published yet, so Linux builds set
+  `createUpdaterArtifacts` to false. Re-enable it together with a Linux feed and
+  a signing key when AppImage updates are actually served.
+
+A `.deb` was produced in this repository's development environment
+(`drifty_1.25.7_amd64.deb`, about 67 MB) containing `/usr/bin/drifty`,
+`drifty-tracker`, `drifty-browser-host`, `drifty-linux-idle`, the GNOME
+extension resource, icons and the desktop entry.
 
 ## Browser bridge
 

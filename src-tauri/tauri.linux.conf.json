@@ -3,6 +3,7 @@
   "identifier": "so.drifty.linux",
   "bundle": {
     "targets": ["deb", "rpm", "appimage"],
+    "createUpdaterArtifacts": false,
     "externalBin": [
       "binaries/drifty-tracker",
       "binaries/drifty-browser-host",
@@ -12,12 +13,6 @@
       "linux/gnome-extension/": "linux/gnome-extension/"
     },
     "linux": {
-      "deb": {
-        "depends": ["libayatana-appindicator3-1"]
-      },
-      "rpm": {
-        "depends": ["libappindicator-gtk3"]
-      },
       "appimage": {
         "bundleMediaFramework": false
       }
