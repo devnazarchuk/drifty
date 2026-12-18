@@ -574,6 +574,36 @@ def _windows_for_pid(pid: int, backend: Backend) -> list[OsWindow] | None:
     return None
 
 
+def _read_window(backend: Backend) -> tuple[LinuxWindow | None, str | None]:
+    """One foreground read from the selected backend."""
+    if backend == "hyprland":
+        return read_hyprland_window()
+    if backend == "x11":
+        return read_x11_window()
+    if backend == "sway":
+        focused, error = linux_sway.read_focused_window()
+        return (_from_os_window(focused, "sway") if focused is not None else None), error
+    if backend == "niri":
+        focused, error = linux_niri.read_focused_window()
+        return (_from_os_window(focused, "niri") if focused is not None else None), error
+    if backend == "gnome":
+        focused, _windows, error = linux_gnome.read_gnome_state()
+        return (_from_os_window(focused, "gnome-extension") if focused is not None else None), error
+    return None, "No Linux window backend is selected."
+
+
+def _same_window(before: LinuxWindow | None, after: LinuxWindow | None) -> bool:
+    """Identity fields that must not change while optional context is read."""
+    if before is None or after is None:
+        return False
+    return (
+        before.window_id == after.window_id
+        and before.pid == after.pid
+        and before.window_title == after.window_title
+        and before.app_name == after.app_name
+    )
+
+
 def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     """The foreground snapshot for this Linux session.
 
@@ -585,20 +615,7 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     if read_session_locked():
         return build_snapshot(None, observed_at, LINUX_SESSION_LOCKED)
     backend = select_backend()
-    if backend == "hyprland":
-        window, error = read_hyprland_window()
-    elif backend == "x11":
-        window, error = read_x11_window()
-    elif backend == "sway":
-        focused, error = linux_sway.read_focused_window()
-        window = _from_os_window(focused, "sway") if focused is not None else None
-    elif backend == "niri":
-        focused, error = linux_niri.read_focused_window()
-        window = _from_os_window(focused, "niri") if focused is not None else None
-    elif backend == "gnome":
-        focused, _windows, error = linux_gnome.read_gnome_state()
-        window = _from_os_window(focused, "gnome-extension") if focused is not None else None
-    else:
+    if backend == "unavailable":
         kind = session_kind()
         if kind == "wayland":
             message = (
@@ -611,6 +628,7 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
         else:
             message = "No supported Linux display session detected."
         return build_snapshot(None, observed_at, message)
+    window, error = _read_window(backend)
     association = None
     browser = browser_display_name(window.app_name) if window is not None else None
     if window is not None and browser:
@@ -628,6 +646,13 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
                 cache=_BROWSER_CACHE,
                 position_is_global=backend == "x11",
             )
+            if association is not None:
+                # Optional context must never describe a window the user has
+                # already left. A changed identity discards the association,
+                # keeping the originally observed app-only snapshot.
+                final_window, _final_error = _read_window(backend)
+                if not _same_window(window, final_window):
+                    association = None
     identity = (
         resolve_app_identity(window.app_name, window.pid) if window is not None else None
     )

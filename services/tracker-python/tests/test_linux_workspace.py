@@ -323,6 +323,32 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(associate.call_args.kwargs["window_id"], "0x1")
         self.assertEqual(snapshot.site_url, "https://example.com")
 
+    def test_a_focus_change_discards_the_browser_association(self) -> None:
+        first = LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland", "0x1")
+        second = LinuxWindow("kitty", "shell", 999, "hyprland", "0x2")
+        metadata = BrowserMetadata(
+            browser_name="Firefox", site_url="https://example.com",
+            browser_automation_status="granted",
+        )
+        association = BrowserAssociation(metadata=metadata, private=False, confidence=0.8)
+        with (
+            patch.object(linux_workspace, "read_session_locked", return_value=False),
+            patch.object(linux_workspace, "select_backend", return_value="hyprland"),
+            patch.object(
+                linux_workspace, "_read_window", side_effect=[(first, None), (second, None)]
+            ),
+            patch.object(linux_workspace, "resolve_app_identity", return_value=self._identity()),
+            patch.object(
+                linux_workspace.linux_browser, "load_bridge_snapshots", return_value={1235: object()}
+            ),
+            patch.object(
+                linux_workspace.linux_browser, "associate_browser", return_value=association
+            ),
+        ):
+            snapshot = linux_workspace.current_snapshot()
+        self.assertIsNone(snapshot.site_url)
+        self.assertEqual(snapshot.browser_name, "Firefox")
+
     def test_current_snapshot_skips_the_bridge_for_non_browsers(self) -> None:
         window = LinuxWindow("kitty", "shell", 1235, "hyprland", "0x1")
         with (
