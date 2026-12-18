@@ -4313,6 +4313,41 @@ class TrackerMainTests(unittest.TestCase):
             tracker_main.serve()
         self.assertEqual(json.loads(out.getvalue())["error"], "tracker_response_unavailable")
 
+    def test_serve_releases_written_response_before_reading_next_request(self) -> None:
+        import io
+        import json
+        import weakref
+
+        class TrackedResponse(str):
+            pass
+
+        refs = []
+        original_encode = tracker_main._encode_response
+
+        def encode(envelope, **kwargs):
+            serialized = TrackedResponse(original_encode(envelope, **kwargs))
+            refs.append(weakref.ref(serialized))
+            return serialized
+
+        out = io.StringIO()
+
+        def requests():
+            for request_id in (1, 2):
+                yield json.dumps({"id": request_id, "command": "echo", "payload": {"value": request_id}})
+                self.assertEqual(len(refs), request_id)
+                self.assertEqual(len(out.getvalue().splitlines()), request_id)
+                self.assertIsNone(refs[-1]())
+
+        commands = {"echo": lambda payload: tracker_main.response(True, payload)}
+        with patch.object(tracker_main, "COMMANDS", commands), patch.object(
+            tracker_main, "_encode_response", new=encode
+        ), patch.object(tracker_main.sys, "stdin", requests()), patch.object(tracker_main.sys, "stdout", out):
+            tracker_main.serve()
+
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [
+            {"id": n, "ok": True, "data": {"value": n}, "error": None} for n in (1, 2)
+        ])
+
     def test_serve_serialization_failure_keeps_private_deletions_private(self) -> None:
         import io
         import json

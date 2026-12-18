@@ -3418,6 +3418,8 @@ def serve():
             # There is no reader for this response. Stop before dispatching any
             # more requests; a completed mutation must never be replayed here.
             return
+        # Do not keep a flushed response alive while building the next one.
+        del serialized
 
 
 def _write_response_line(serialized: str) -> bool:

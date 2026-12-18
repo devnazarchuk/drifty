@@ -29,6 +29,12 @@ describe("onboarding design-code accessibility styles", () => {
     expect(forcedColorsBlock).toContain("color: ButtonText");
   });
 
+  it("keeps the data review cards on a dark surface behind their light text", () => {
+    const darkDataCardRule = styles.match(/:root\[data-theme="dark"\] \.dc-onb-data-card(?=\s*[,\{])[^{}]*\{([^}]*)\}/)?.[1] ?? "";
+
+    expect(darkDataCardRule).toContain("background: var(--dc-onb-raised);");
+  });
+
   it("keeps progress dots circular while animating with composited transforms", () => {
     const dotBlock = styles.match(/\.dc-onb-card \.dc-onb-dot::before \{[\s\S]*?\n\}/)?.[0] ?? "";
     const activeDotBlock = styles.match(/\.dc-onb-card \.dc-onb-dot--active::before \{[\s\S]*?\n\}/)?.[0] ?? "";

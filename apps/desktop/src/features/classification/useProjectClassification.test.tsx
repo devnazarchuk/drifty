@@ -2,7 +2,7 @@ import { writeProjectOrder } from "../settings/settingsStorage";
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { AiReviewEvent, ProjectAssignmentRecord, ProjectWindowAssignmentRecord, TrackerApi } from "@drifty/domain";
+import type { AiReviewEvent, Project, ProjectAssignmentRecord, ProjectWindowAssignmentRecord, TrackerApi } from "@drifty/domain";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useProjectClassification, type ScheduledProjectPassOutcome, type UseProjectClassificationArgs } from "./useProjectClassification";
@@ -87,6 +87,22 @@ const assignmentB: ProjectAssignmentRecord = { segmentId: "segment-b", projectId
 const reviewEventA: AiReviewEvent = { id: 1, segmentId: "segment-a", passId: 1, createdAt: "2026-07-01T00:00:00.000Z" };
 const reviewEventB: AiReviewEvent = { id: 2, segmentId: "segment-b", passId: 2, createdAt: "2026-07-02T00:00:00.000Z" };
 
+function databaseReads() {
+  const listeners = new Set<(startedAt: number) => void>();
+  return {
+    subscribeToDatabaseRead: (listener: (startedAt: number) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    confirm: (startedAt = performance.now() + 1) => {
+      for (const listener of listeners) listener(startedAt);
+    },
+  };
+}
+
+const unavailable = new TrackerInvokeError("project read", "tracker_database_unavailable");
+const storedProject = { id: "project-a", name: "Synthetic project", status: "active", color: "#64748b" } as Project;
+
 describe("useProjectClassification request ownership", () => {
   it.each([
     ["selectedDayRange", "windowAssignments"],
@@ -101,11 +117,14 @@ describe("useProjectClassification request ownership", () => {
       const getProjectWindowAssignments = vi.fn().mockRejectedValueOnce(
         new TrackerInvokeError("tracker_get_project_window_assignments", "tracker_database_unavailable"),
       ).mockResolvedValue([stored]);
-      const tracker = { getProjectWindowAssignments } as unknown as TrackerApi;
-      const { hook } = renderClassification(tracker, { [range]: rangeA });
-      await act(async () => {});
+      const getProjectAssignments = vi.fn(async () => [assignmentA]);
+      const tracker = { getProjectAssignments, getProjectWindowAssignments } as unknown as TrackerApi;
+      const reads = databaseReads();
+      const { hook } = renderClassification(tracker, { [range]: rangeA, subscribeToDatabaseRead: reads.subscribeToDatabaseRead });
+      await act(async () => vi.advanceTimersByTimeAsync(38_000));
       expect(getProjectWindowAssignments).toHaveBeenCalledTimes(1);
-      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      await act(async () => reads.confirm());
+      expect(getProjectAssignments).toHaveBeenCalledExactlyOnceWith(rangeA);
       expect(getProjectWindowAssignments).toHaveBeenCalledTimes(2);
       expect(hook.result.current[field]).toEqual([stored]);
     } finally {
@@ -119,12 +138,15 @@ describe("useProjectClassification request ownership", () => {
       const getAiReviewEvents = vi.fn()
         .mockRejectedValueOnce(new TrackerInvokeError("tracker_get_ai_review_events", "tracker_database_unavailable"))
         .mockResolvedValue([reviewEventA]);
-      const { hook } = renderClassification({ getAiReviewEvents } as unknown as TrackerApi, { selectedDayRange: rangeA });
-      await act(async () => vi.advanceTimersByTimeAsync(14_999));
+      const reads = databaseReads();
+      const { hook } = renderClassification({ getAiReviewEvents } as unknown as TrackerApi, {
+        selectedDayRange: rangeA, subscribeToDatabaseRead: reads.subscribeToDatabaseRead,
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(24_000));
       expect(getAiReviewEvents).toHaveBeenCalledExactlyOnceWith(rangeA);
       expect(hook.result.current.aiReviewEvents).toEqual([]);
 
-      await act(async () => vi.advanceTimersByTimeAsync(1));
+      await act(async () => reads.confirm());
       expect(getAiReviewEvents).toHaveBeenNthCalledWith(2, rangeA);
       expect(hook.result.current.aiReviewEvents).toEqual([reviewEventA]);
     } finally {
@@ -138,18 +160,81 @@ describe("useProjectClassification request ownership", () => {
       const getAiReviewEvents = vi.fn()
         .mockRejectedValueOnce(new TrackerInvokeError("tracker_get_ai_review_events", "tracker_database_unavailable"))
         .mockResolvedValue([reviewEventB]);
+      const reads = databaseReads();
       const { hook, initialProps } = renderClassification(
-        { getAiReviewEvents } as unknown as TrackerApi, { selectedDayRange: rangeA },
+        { getAiReviewEvents } as unknown as TrackerApi, {
+          selectedDayRange: rangeA, subscribeToDatabaseRead: reads.subscribeToDatabaseRead,
+        },
       );
       await act(async () => vi.advanceTimersByTimeAsync(1));
       hook.rerender({ ...initialProps, selectedDayRange: rangeB });
-      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      await act(async () => reads.confirm());
 
       expect(getAiReviewEvents.mock.calls).toEqual([[rangeA], [rangeB]]);
       expect(hook.result.current.aiReviewEvents).toEqual([reviewEventB]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([24_000, 38_000])("recovers only failed project reads after %d ms", async delay => {
+    vi.useFakeTimers();
+    try {
+      const getProjects = vi.fn().mockRejectedValueOnce(unavailable).mockResolvedValue([storedProject]);
+      const getTeamProjects = vi.fn().mockRejectedValueOnce(unavailable).mockResolvedValue([storedProject]);
+      const getProjectPassRuns = vi.fn().mockResolvedValue([]);
+      const saveProject = vi.fn();
+      const reads = databaseReads();
+      const { hook } = renderClassification({ getProjects, getTeamProjects, getProjectPassRuns, saveProject } as unknown as TrackerApi, reads);
+      await act(async () => vi.advanceTimersByTimeAsync(delay));
+      expect(hook.result.current.projects).toEqual([]);
+      expect(hook.result.current.projectsLoading).toBe(false);
+      await act(async () => reads.confirm(-1));
+      expect(getProjects).toHaveBeenCalledTimes(1);
+      await act(async () => reads.confirm());
+      expect(hook.result.current.projects.map(project => project.id)).toEqual([storedProject.id]);
+      expect(hook.result.current.activeTeamProjectCount).toBe(1);
+      await act(async () => reads.confirm());
+      expect(getProjects).toHaveBeenCalledTimes(2);
+      expect(getTeamProjects).toHaveBeenCalledTimes(2);
+      expect(getProjectPassRuns).toHaveBeenCalledTimes(1);
+      expect(saveProject).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not poll a permanently unavailable database or retry unrelated errors", async () => {
+    vi.useFakeTimers();
+    try {
+      const getProjects = vi.fn().mockRejectedValue(unavailable);
+      const getProjectPassRuns = vi.fn().mockRejectedValue(new Error("unrelated"));
+      const reads = databaseReads();
+      const { hook } = renderClassification({ getProjects, getProjectPassRuns } as unknown as TrackerApi, reads);
+      await act(async () => vi.advanceTimersByTimeAsync(300_000));
+      expect(getProjects).toHaveBeenCalledTimes(1);
+      expect(getProjectPassRuns).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.projectsLoading).toBe(false);
+      // A new read can lose readiness again; don't loop if the retry still fails.
+      await act(async () => reads.confirm());
+      await act(async () => reads.confirm());
+      expect(getProjects).toHaveBeenCalledTimes(2);
+      expect(getProjectPassRuns).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["scope", "permission", "unmount"] as const)("drops queued project reads on %s change", async change => {
+    const getProjects = vi.fn().mockRejectedValue(unavailable);
+    const reads = databaseReads();
+    const { hook, initialProps } = renderClassification({ getProjects } as unknown as TrackerApi, reads);
+    await act(async () => {});
+    if (change === "unmount") hook.unmount();
+    else if (change === "scope") hook.rerender({ ...initialProps, requestScopeKey: "new-scope" });
+    else hook.rerender({ ...initialProps, subscribeToDatabaseRead: undefined });
+    await act(async () => reads.confirm());
+    expect(getProjects).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the latest selected-day assignments and review events when range A resolves after range B", async () => {

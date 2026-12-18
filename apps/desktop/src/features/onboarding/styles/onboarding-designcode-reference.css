@@ -2054,10 +2054,10 @@ form.onboarding-card.dc-onb-card {
   background: var(--dc-onb-raised);
 }
 
-/* The Ready options card and the connection check rows were hard-coded white, so
-   the dark theme's light text sat on white and all but vanished. */
+/* Keep light text on a dark surface in the final setup steps. */
 :root[data-theme="dark"] .dc-onb-ready-options,
-:root[data-theme="dark"] .dc-onb-check-row {
+:root[data-theme="dark"] .dc-onb-check-row,
+:root[data-theme="dark"] .dc-onb-data-card {
   border-color: color-mix(in srgb, var(--dc-onb-text) 14%, transparent);
   background: var(--dc-onb-raised);
 }
