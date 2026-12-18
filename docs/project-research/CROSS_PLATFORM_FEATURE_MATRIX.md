@@ -114,6 +114,43 @@
 
 ---
 
+## Post-implementation status (2026-12-18)
+
+These cells supersede the earlier "Linux (stack)" values after the work on
+`agent/linux-portability`. Everything is still fail-closed, and nothing in the browser
+row was exercised in a real browser.
+
+| Feature | New Linux (stack) status | Basis |
+| --- | --- | --- |
+| Foreground app/window capture | Implemented but not fully verified | Hyprland, X11, Sway, niri and a GNOME extension reader; unit tests only for the new adapters |
+| Window title | Implemented but not fully verified | Same |
+| Process PID + start time | Implemented but not fully verified | `/proc` identity, UID check, start time |
+| Executable path / process identity | Implemented but not fully verified | Stored through the identity model |
+| Stable app identity (`bundle_id`) | Implemented but not fully verified | Desktop file ID, container ID, or exe path |
+| App display name | Implemented but not fully verified | Desktop entry `Name`, then `comm` |
+| App icon | Implemented but not fully verified | Desktop entry + icon theme; Rust tests only, UI path not run |
+| Window geometry | Implemented but not fully verified | Hyprland/Sway/GNOME report size; X11 position not yet read |
+| No focused window is a gap | Implemented but not fully verified | Hyprland `{}`/`Invalid` and Sway/niri no-window replies |
+| Final identity re-validation after optional reads | Implemented but not fully verified | The focused window is re-read after association and the URL is discarded if it changed; unit tested, not exercised live |
+| Browser page URL | Partially implemented | v2 extension snapshot only; no real browser end-to-end run |
+| OS-window association | Partially implemented | PID lineage + bounds + title + uniqueness + learned mapping; no exact handle |
+| Multiple browser windows | Partially implemented | Ambiguous cases fail closed; cache resolves learned cases |
+| Private/incognito detection | Partially implemented | Positive extension flag only, when the extension is allowed in private windows |
+| Private-window capture policy | Partially implemented | `private_window=True` is skipped by default; no real-browser test |
+| Browser-history import | Partially implemented | Flatpak/Snap root is used when the native root is absent; only one root is scanned |
+| Page content clues | Not implemented | No Linux DOM collector or AT-SPI reader wired |
+| Idle detection | Partially implemented | X11, GNOME and KDE paths; Hyprland unavailable by default after a live measurement |
+| Session lock | Implemented but not fully verified | logind `LockedHint` |
+| Suspend gap | Implemented but not fully verified | `CLOCK_BOOTTIME` |
+| Power/clamshell suppression | Not implemented | logind/UPower not wired |
+| Transient system activity | Not implemented | No cross-compositor equivalent |
+| Tauri app builds/runs | Implemented but not fully verified | The app links on Linux; the GUI was not launched in this session |
+| Tray / notifications / autostart / credentials | Implemented but not fully verified (tray: partially) | Branch code and CI-oriented tests; no packaged desktop run |
+| Linux installer | Partially implemented | Bundle config and sidecar exist; no installer was produced |
+| Auto-update | Not implemented | No Linux update feed; Tauri updates AppImage only |
+| Linux CI | Implemented but not fully verified | Jobs added; not yet executed on GitHub |
+| Screen context / Memory | Not implemented | Separate portal/PipeWire epic |
+
 ## Summary by feature class
 
 | Class | Achievable parity | Inevitable Linux limitation |

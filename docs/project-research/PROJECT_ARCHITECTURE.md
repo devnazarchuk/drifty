@@ -270,3 +270,29 @@ companion, pet mode, deep links). Live activity in the sidebar comes from
 10. `src-tauri/tauri.*.conf.json` - bundle, identifier and resources.
 
 A Linux port must touch all ten, not only the capture module.
+
+---
+
+## 8. Linux portability branch (integration update, 2026-12-18)
+
+`agent/linux-portability` keeps the architecture above and adds a Linux peer to the
+macOS/Windows capture modules:
+
+- `platform_workspace.py` dispatches Linux explicitly to `linux_workspace.py`; it never
+  falls through to macOS.
+- `linux_workspace.py` owns backend selection and snapshot assembly. Backends live in
+  `linux_sway.py`, `linux_niri.py` and `linux_gnome.py` (plus the existing Hyprland/X11 code),
+  all sharing `OsWindow` from `linux_browser.py`.
+- `linux_identity.py` resolves `/proc` process identity, Flatpak/Snap/AppImage IDs and XDG
+  desktop entries into the `bundle_id`/`app_name` fields, the Linux analogue of a bundle ID.
+- `linux_browser.py` consumes v2 native-messaging snapshots and associates them with the
+  focused window; `drifty-browser-host` writes one snapshot per browser process.
+- `drifty-linux-idle` is a narrow Rust helper for `ext-idle-notify-v1`; it is opt-in because
+  the protocol was measured unreliable on Hyprland 0.57.2.
+- `src-tauri/tauri.linux.conf.json` selects identifier `so.drifty.linux` and deb/rpm/AppImage
+  bundling. The Linux tracker sidecar freezes successfully with PyInstaller.
+
+KWin remains the only major desktop without a capture path: KWin exposes no readable
+active-window D-Bus API, and its scripting API can only push data outbound.
+
+The detailed inventory is in [EXISTING_LINUX_IMPLEMENTATION.md](EXISTING_LINUX_IMPLEMENTATION.md).

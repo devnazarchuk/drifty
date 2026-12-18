@@ -17,18 +17,24 @@ here, this file wins.
 | D2 | Browser DevTools Protocol / remote-debugging ports are not used for context capture. | Rejected | Requires restarting the browser with flags; grants full browser control; Chrome 136+ refuses the default profile without `--user-data-dir`; documented as an infostealer vector. |
 | D3 | A WebExtension + native messaging host is the only reliable source of tab/window/private metadata. | Accepted | Only browser-side API that exposes tab IDs, window IDs, `incognito`, focus and bounds. |
 | D4 | Private windows are detected only from a positive browser signal; title heuristics are never authoritative. | Accepted | Localized, browser-specific labels produce false positives and false negatives. |
-| D5 | A browser URL is accepted only when several independent signals agree (PID lineage, bounds, title, incognito, sequence, uniqueness); title alone is never sufficient. | Proposed | The current proof can attach a tab to the wrong same-titled window. |
-| D6 | Linux `bundle_id` is the desktop file ID (or Flatpak/Snap ID), falling back to the lowercased executable path. | Proposed | Analogous to a macOS bundle ID; stable across windows and versions. |
+| D5 | A browser URL is accepted only when several independent signals agree (PID lineage, bounds, title, incognito, sequence, uniqueness); title alone is never sufficient. | Accepted, implemented | The current proof could attach a tab to the wrong same-titled window. |
+| D6 | Linux `bundle_id` is the desktop file ID (or Flatpak/Snap ID), falling back to the lowercased executable path. | Accepted, implemented | Analogous to a macOS bundle ID; stable across windows and versions. |
 | D7 | There is no cross-desktop Wayland active-window API; Drifty uses per-compositor integration. | Accepted (verified) | No portal or standard protocol provides it; GNOME/KDE do not implement foreign-toplevel. |
 | D8 | The X11 backend is used only on true X11 sessions, never merely because `DISPLAY` is set. | Accepted | Under Wayland, EWMH sees only XWayland; live check showed `_NET_ACTIVE_WINDOW = 0x0` with native focus. |
-| D9 | Idle detection must come from a real idle source; "unknown" must remain visible and must not silently mean "active". | Proposed | The existing ScreenSaver path is absent on Hyprland/hypridle, so idle is unknown today. |
+| D9 | Idle detection must come from a real idle source; "unknown" must remain visible and must not silently mean "active". | Accepted, partially implemented | ScreenSaver support is now probed, Mutter and X11 are used where present. Hyprland remains unknown after the measurement in D18. |
 | D10 | Everything runs unprivileged as the logged-in user. No root, no setuid, no kernel modules. | Accepted | All required data is available per-user; root would add risk without capability. |
 | D11 | GNOME support requires a user-installed and enabled Shell extension. | Accepted (fundamental) | Mutter exposes no client API and implements no foreign-toplevel protocol. |
 | D12 | KWin support uses a KWin script plus a Drifty receiver (or the journal workaround); `plasma-window-management` is not used. | Accepted | That protocol is single-client and explicitly not for regular clients. |
 | D13 | AppImage is the Linux format with in-app auto-update; `.deb`/`.rpm` update through the package manager. | Proposed | Tauri's updater on Linux produces an AppImage updater artifact. |
-| D14 | Keep the existing Python capture/orchestration architecture; add a native helper only where Python's stdlib cannot reach (Wayland protocols, D-Bus service ownership). | Proposed | Avoids a rewrite of working code while acknowledging the gaps. |
-| D15 | A bridge-derived URL never has confidence 1.0; 0.8 is the ceiling until exact OS-window binding exists. | Proposed | Matches the Windows bridge precedent and the macOS bounds-proof philosophy. |
-| D16 | Every Linux behavior change needs a test; at least one real-process integration test is required for the browser pipeline. | Proposed | Current tests are all synthetic and missed real-world gaps. |
+| D14 | Keep the existing Python capture/orchestration architecture; add a native helper only where Python's stdlib cannot reach (Wayland protocols, D-Bus service ownership). | Accepted, followed | Avoids a rewrite of working code while acknowledging the gaps. |
+| D15 | A bridge-derived URL never has confidence 1.0; 0.8 is the ceiling until exact OS-window binding exists. | Accepted, implemented (0.8 unique, 0.7 learned) | Matches the Windows bridge precedent and the macOS bounds-proof philosophy. |
+| D16 | Every Linux behavior change needs a test; at least one real-process integration test is required for the browser pipeline. | Partially implemented | Unit tests exist for every layer; the real-browser integration test does not. |
+| D18 | The `ext-idle-notify` helper is opt-in (`DRIFTY_ENABLE_WAYLAND_IDLE_HELPER=1`) until a compositor without Hyprland's periodic-resumed behavior is verified. | Accepted | Measured on Hyprland 0.57.2: periodic `resumed` events with no user input made idle unreliable. |
+| D19 | KWin/KDE capture is not shipped until a Drifty-owned D-Bus receiver plus KWin script exists and is verified on a KDE session. | Accepted | KWin has no readable active-window D-Bus API and scripts can only push outbound. |
+| D20 | GNOME support requires the bundled Shell extension; the app must explain and enable it rather than pretend a client API exists. | Accepted | Mutter exposes focus only inside the Shell. |
+| D21 | Browser association fails closed on any ambiguity; an app-only capture is always preferred to a guessed URL. | Accepted, implemented | Two same-title/same-size windows cannot be distinguished by any WebExtension API. |
+| D22 | Node 26's experimental Web Storage requires `NODE_OPTIONS=--no-experimental-webstorage` for the web tests; this is an environment note, not a product change. | Accepted | The host Node shadows jsdom's `localStorage`; CI pins Node 24. |
+| D23 | Browser-history container support prefers an existing Flatpak/Snap root over a missing native root; scanning multiple roots at once is deferred. | Accepted, implemented | The shared history reader currently takes one root per browser. |
 | D17 | Screen context on Linux is a separate epic using the ScreenCast portal and PipeWire. | Proposed | It needs consent, a restore token, frame handling and OCR runtime work. |
 
 ---
@@ -43,6 +49,9 @@ here, this file wins.
 | X11/EWMH as the universal active-window source | Blind to native Wayland windows; verified `0x0` under Hyprland. |
 | XDG Portal for active-window data | The interface does not exist; verified by introspection. |
 | `plasma-window-management` as a general API | Single client, explicitly "regular clients must not use this protocol". |
+| Assuming a ScreenSaver bus name means idle support | `hypridle` owns the name but has no `GetSessionIdleTime`; the method must be probed. |
+| Treating `ext-idle-notify` as reliable on Hyprland | Measured periodic `resumed` events with no input on Hyprland 0.57.2. |
+| KWin `getWindowInfo` as an active-window source | It needs a UUID you already know; `queryWindowInfo` is an interactive picker. |
 | LD_PRELOAD / ptrace / input injection into the browser | Fragile, invasive, security-sensitive, and unnecessary with an extension. |
 | AT-SPI as the primary source | Requires session accessibility, browsers expose only a skeleton without extra flags, and trees are expensive. |
 | Root daemon, eBPF or kernel module | Unnecessary privilege; no capability gain for window metadata. |
@@ -53,6 +62,13 @@ here, this file wins.
 ---
 
 ## 3. Open questions
+
+**Progress since the first draft:** #1 is partially answered (Wayland position is never
+trusted; size tolerance is still unmeasured), #6 is confirmed in principle (`activewindow`
+can be empty) but the exact triggering states are not enumerated, #7 is answered for D-Bus
+(no active-window getter) but not for journal latency, and #10-#13 remain open. A new
+question is the cause of the periodic `ext-idle-notify` resumed events on Hyprland - whether
+it is hypridle's own notification churn or a KWin/wlroots implementation detail.
 
 ### Must be measured before Phase 4
 
@@ -108,6 +124,9 @@ re-check versions if the environment changes.
 8. Chrome remote debugging is not an acceptable integration. Verified via Chrome's own security documentation.
 9. Native messaging manifest locations for Chrome/Chromium/Brave/Edge/Firefox on Linux. Verified via Chrome and MDN documentation.
 10. Extensions are not allowed in private browsing by default on either engine. Verified via Chrome/MDN docs.
+11. KWin has no readable active-window D-Bus method, and `plasma-window-management` is not for regular clients. Verified in KWin's XML/source and protocol XML.
+12. Hyprland 0.57.2 can report an empty active window, and its `ext-idle-notify` emits periodic resumed events with no input. Verified live; recheck on later versions.
+13. `hypridle` does not implement `GetSessionIdleTime`. Verified by introspection.
 
 ---
 

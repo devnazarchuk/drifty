@@ -28,6 +28,26 @@ branch `pr/linux-browser-extension` = `5d561155`, plus its stacked `pr/linux-*` 
 
 ---
 
+## Implementation status (2026-12-18)
+
+The Linux portability work is being integrated on branch `agent/linux-portability`
+(pushed to the project's origin when remote access is available). It starts from the
+existing `pr/linux-*` stack and current `origin/main`.
+
+| Area | Status |
+| --- | --- |
+| Existing Linux foundation (Tauri shell, pet, autostart, notifications, keyring, X11/Hyprland capture) | Integrated |
+| Session honesty (no X11 fallback under Wayland, no macOS fallthrough) | Implemented and tested |
+| Linux identity (`bundle_id`, desktop names, `/proc` start time, Flatpak/Snap/AppImage IDs) | Implemented and tested |
+| Browser bridge v2 (per-process snapshots, bounds, incognito, sequence) and conservative association | Implemented and tested; no real-browser end-to-end run |
+| Desktop adapters | Hyprland, X11, Sway, niri, GNOME extension; KWin not implemented |
+| Idle | X11, GNOME, KDE paths; Hyprland measured unreliable and left unavailable by default |
+| Linux bundle config, sidecar build, CI | Implemented; no installer was produced in this environment |
+| Page content context, screen context/Memory | Not implemented on Linux |
+
+Details and exact evidence are in [EXISTING_LINUX_IMPLEMENTATION.md](EXISTING_LINUX_IMPLEMENTATION.md)
+and [LINUX_IMPLEMENTATION_ROADMAP.md](LINUX_IMPLEMENTATION_ROADMAP.md).
+
 ## Reading order
 
 1. **This file.**

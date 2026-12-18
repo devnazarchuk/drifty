@@ -12,6 +12,27 @@ short stack of PRs). Do not merge the existing stacked branches as one change.
 
 ---
 
+## Progress (2026-12-18, `agent/linux-portability`)
+
+| Phase | Status | What is done / what blocks it |
+| --- | --- | --- |
+| 0 - Integrate the existing stack | Done | Imported at `5d561155` and merged with `origin/main`; original branches untouched. |
+| 1 - Session honesty | Done | Session-type dispatch; no X11 under Wayland; no macOS fallthrough; tests. |
+| 2 - Linux identity | Done | `/proc` identity, desktop entries, Flatpak/Snap/AppImage IDs, `bundle_id`, display names; tests. |
+| 3 - Idle and session boundaries | Partial | X11, GNOME and KDE idle paths; logind lock; `CLOCK_BOOTTIME` sleep gap. Hyprland idle is blocked by measured `ext-idle-notify` noise; power/clamshell suppression not wired. |
+| 4 - Browser bridge v2 | Partial | Extension v2, per-PID host snapshots, private flag, conservative association and tests. No real-browser end-to-end run; private access without permission unmeasured. |
+| 5 - Desktop coverage | Partial | Hyprland, X11, Sway, niri, GNOME extension. KWin is not implemented: no readable active-window API and no KDE test session. |
+| 6 - Packaging and CI | Partial | `tauri.linux.conf.json`, deb/rpm/AppImage targets, sidecar frozen, Linux CI jobs. No installer produced or installed in this environment. |
+| 7 - History, metadata, UX | Partial | Linux app icons and Flatpak/Snap history root preference. Multi-root history, Linux exclusion IDs and extension install UX remain. |
+| 8 - Page content context | Not started | Needs an extension DOM collector or AT-SPI reader. |
+| 9 - Screen context | Not started | Separate portal/PipeWire epic. |
+
+The "Recommended first PR" below was Phase 1; it is complete. The next smallest
+high-value PRs are KWin support (needs a KDE session) and a real-browser end-to-end test
+of the v2 association.
+
+---
+
 ## Phase 0 - Integrate the existing Linux foundation stack
 
 **Objective:** get the existing, reviewed Linux work onto current `main` as separate PRs

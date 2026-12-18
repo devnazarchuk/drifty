@@ -305,3 +305,51 @@ The v1 stack only has the age check and a global file; v2 closes the rest.
    the extension store page; it never silently installs an extension.
 6. **No CDP, no debug ports, no title-only acceptance.** See
    [DECISIONS_AND_OPEN_QUESTIONS.md](DECISIONS_AND_OPEN_QUESTIONS.md).
+
+---
+
+## 9. Implementation status (2026-12-18)
+
+The v2 design above is implemented on `agent/linux-portability`:
+
+- **Extension (`extensions/browser-bridge/background.js`):** reads
+  `windows.getLastFocused({populate: true})`, reports the focused window's ID, bounds,
+  state, incognito flag, product and a per-process session ID. A private window sends
+  `private-window` with no tab, URL or title. A background window is sent with
+  `focused: false` so the host can ignore it.
+- **Host (`src-tauri/src/bin/drifty-browser-host.rs`):** resolves the browser process from
+  `/proc` ancestry (main process only, not zygotes), writes one snapshot per browser PID
+  under `$XDG_RUNTIME_DIR/drifty/browser-bridge` (0700 directory, 0600 file), records the
+  browser PID/start time, rejects background-window overwrites, tracks sequence numbers,
+  and clears its snapshot at disconnect. Manifests are registered for Firefox-family,
+  Chrome, Chromium, Brave, Edge, Vivaldi, Opera and Whale.
+- **Association (`services/tracker-python/app/tracker/linux_browser.py`):** strict
+  snapshot parsing and freshness (3 s), PID lineage through `/proc`, executable family
+  check, tab/window agreement, URL/domain agreement, title + product suffix, bounds
+  (size always; position only on X11), uniqueness among the browser's windows, and a
+  bounded learned mapping. Confidence is 0.8 for a unique match and 0.7 for a learned
+  mapping; ambiguity returns no URL.
+- **Private policy:** a positive `incognito` flag sets `private_window=True`, never
+  carries page data, and is skipped by the default capture policy.
+
+### Tested
+
+- 12 extension tests with mocked browser APIs and a mocked native port.
+- 17 host Rust tests, including per-PID paths, private messages, background-window
+  rejection and file/directory modes.
+- Python association tests for stale/future snapshots, domain and window mismatches,
+  incognito misuse, PID lineage, title matching, bounds, ambiguity, learned mapping and
+  private handling.
+
+### Not tested / remaining
+
+- No real browser end-to-end run (extension → host → snapshot → association).
+- Private-window behavior when the extension is *not* allowed in private windows has not
+  been measured; it must fail closed by title/bounds/PID checks and could in principle
+  still mis-associate a same-titled, same-sized private window.
+- Wayland `left/top` from the extension is not trusted; only size is compared.
+- Flatpak/Snap browsers cannot reach the host manifests without overrides.
+- The extension is unsigned/unpacked; store distribution and a persistent Firefox install
+  are future work.
+- The consumer does not persist the last accepted sequence across samples; the atomic
+  per-PID file plus freshness and the learned cache are the current replay bounds.

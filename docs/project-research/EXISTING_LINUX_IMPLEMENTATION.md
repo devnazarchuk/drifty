@@ -297,3 +297,59 @@ The stack was actually built: `src-tauri/target/debug/drifty` (208 MB, 2026-12-1
 - X11 fallback on Wayland sessions.
 - Assuming `org.freedesktop.ScreenSaver` implies idle support.
 - Treating "extension snapshot fresh" as "extension sender is this window".
+
+---
+
+## 7. Work completed on `agent/linux-portability` (2026-12-18)
+
+The branch imports the stack above (`5d561155`) into the primary repository and merges
+current `origin/main`. The original `pr/linux-*` branches stay untouched in the StayCool
+checkout. The following milestones were then committed:
+
+| Commit subject | What it adds |
+| --- | --- |
+| Document the Linux portability research base | The eight documents in `docs/project-research/` |
+| Make Linux session selection and app identity honest | Session-type dispatch, `linux_identity.py`, stable `bundle_id`, compositor window ID |
+| Make Linux idle detection explicit and capability-checked | Mutter IdleMonitor, ScreenSaver method probing, no fake zero |
+| Bind Linux browser context to the focused window with v2 metadata | Extension v2 fields, per-PID host snapshots, `linux_browser.py` association, private flag |
+| Add Sway, niri and GNOME window adapters | `linux_sway.py`, `linux_niri.py`, GNOME Shell extension + `linux_gnome.py` |
+| Package and test Linux builds | `tauri.linux.conf.json`, Linux app icons, Linux CI jobs |
+| Add a Wayland idle helper and honest idle capability reporting | `drifty-linux-idle` (`ext-idle-notify-v1`), opt-in after a live measurement |
+| Prefer existing Flatpak and Snap browser history roots | Container profile discovery when the native root is absent |
+
+### Defects fixed on top of the stack
+
+1. **X11 was selected under Wayland whenever `DISPLAY` existed.** Selection now uses the
+   session type and `WAYLAND_DISPLAY`; native Wayland focus is never read through XWayland.
+2. **Helper discovery had an off-by-one repository root** (`parents[3]` is `services/`).
+   Fixed in `idle.py` and the existing `linux_browser_proof.py`.
+3. **A ScreenSaver bus name was treated as idle support.** The method is now probed.
+4. **The macOS-only zombie process-group test ran on every POSIX system.** It is now
+   skipped outside macOS.
+
+### Verification actually run
+
+- Linux Python tests: **151 pass**.
+- Full Python suite: **2,236 pass, 150 skipped**.
+- Extension tests: **12 pass**.
+- Rust host tests: **17 pass**; proof tests: **14 pass**; Linux icon tests: **18 pass**.
+- Full Rust lib suite: **986 pass, 35 fail, 20 ignored**. The failures are all in
+  managed-AI runtime tests ("llama.cpp managed runtime is not available for linux
+  x86_64") and screen-context memory tests that index the empty Linux supported-app list.
+  They are platform-availability gaps in features this branch does not change, not
+  capture regressions.
+- Web suite: **842 files / 8,391 tests pass, 1 skipped**, run with
+  `NODE_OPTIONS=--no-experimental-webstorage` because the host's Node 26 experimental
+  Web Storage shadows jsdom's `localStorage` (CI pins Node 24).
+- The Linux tracker sidecar freezes with PyInstaller 6.22.1 (17 MB onefile) and the Tauri
+  app links on Linux with the Linux bundle config.
+
+### Still not implemented
+
+- **KWin/KDE capture.** KWin has no readable active-window D-Bus API; its scripting API can
+  only push data outbound. A reliable bridge needs a Drifty-owned D-Bus receiver plus a KWin
+  script, and no KDE session was available here to verify it.
+- Real-browser end-to-end association, Flatpak/Snap native messaging, GNOME extension
+  install UX, page-content context, and screen context/Memory on Linux.
+- Idle on Hyprland: measured unreliable (`ext-idle-notify` emitted periodic resumed events
+  with no user input on Hyprland 0.57.2), so the helper is opt-in.

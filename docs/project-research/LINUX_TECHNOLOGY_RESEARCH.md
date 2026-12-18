@@ -366,3 +366,27 @@ Scoring: **A** = primary, **B** = secondary/fallback, **C** = only with a helper
    `0x0` while native Wayland windows have focus.
 
 Everything else in Drifty's capture contract has a realistic Linux path.
+
+---
+
+## 6. Measurements added during implementation (2026-12-18)
+
+Environment: Arch Linux, Hyprland 0.57.2 (Wayland), xdg-desktop-portal-hyprland.
+These are single-machine observations; recheck them on other versions before treating
+them as permanent.
+
+| # | Measurement | Consequence |
+| --- | --- | --- |
+| 1 | `hyprctl -j activewindow` returned `{}` and plain `hyprctl activewindow` returned `Invalid` while no window had focus (empty workspace / layer focus). | No focused window is a capture gap. Never reuse the previous app. |
+| 2 | `hyprctl -j clients` exposed `address`, `class`, `title`, `pid`, `at`, `size`, `xwayland`, `stableId`, `focusHistoryID`. | Hyprland provides everything needed for identity, bounds and uniqueness. |
+| 3 | `xprop -root _NET_ACTIVE_WINDOW` returned `0x0` while native Wayland windows were focused. | X11/EWMH is blind to native Wayland focus; never use it as a Wayland fallback. |
+| 4 | The live portal interface list contained FileChooser, OpenURI, Screenshot, ScreenCast, GlobalShortcuts, InputCapture, Inhibit, Notification, Settings, Secret, ... and no window/foreground interface. | Active-window data through XDG Portal does not exist. |
+| 5 | `org.freedesktop.portal.ScreenCast` on this machine advertised `AvailableSourceTypes = 7` (monitor, window, virtual) and version 6. | Screen context is feasible through the portal, with user consent and PipeWire. |
+| 6 | `hypridle` owned `org.freedesktop.ScreenSaver`, but introspection showed only `GetActive`, `Inhibit`, `UnInhibit` - no `GetSessionIdleTime`. | Owning the bus name is not evidence of idle support; probe the method. |
+| 7 | `ext-idle-notify-v1` on Hyprland 0.57.2 emitted periodic `resumed` events with no observed user input, for both 1 s and 5 s timeouts, in v2 (input-only). The v1 notification followed inhibitors and stayed non-idle. | The Wayland idle helper is opt-in (`DRIFTY_ENABLE_WAYLAND_IDLE_HELPER=1`), not a default. Idle remains unavailable on Hyprland. |
+| 8 | KWin's `org.kde.KWin` D-Bus interface exposes `getWindowInfo(uuid)` (needs a known UUID) and `queryWindowInfo()` (interactive picker). There is no active-window getter. | KWin needs a script-based push bridge; a plain D-Bus read is impossible. |
+| 9 | `org_kde_plasma_window_management` is single-client and its XML says "Regular clients must not use this protocol." | Do not build on it. |
+| 10 | KWin scripts can `callDBus` outbound but cannot own a bus name or receive calls; `print`/`console.info` output reaches the journal. | The practical KWin bridge is a script plus either a D-Bus receiver owned by Drifty or journal tailing. |
+
+Measurement 7 is the reason the roadmap keeps Hyprland idle as a documented blocker
+instead of claiming success from the protocol's existence.
