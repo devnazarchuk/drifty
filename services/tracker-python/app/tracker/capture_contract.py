@@ -52,6 +52,9 @@ FrontmostCaptureSource = Literal[
     # Linux mechanisms
     "hyprland",
     "x11-ewmh",
+    "sway",
+    "niri",
+    "gnome-extension",
     "unavailable",
 ]
 EngagementEvidence = Literal["foreground-audio"]

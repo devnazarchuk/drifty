@@ -114,6 +114,7 @@ class OsWindow:
     height: int | None = None
     left: int | None = None
     top: int | None = None
+    app_name: str | None = None
 
 
 @dataclass(frozen=True)

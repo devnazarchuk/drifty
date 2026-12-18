@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Callable, Literal, Mapping
 
 from app.text_safety import replace_lone_surrogates
-from app.tracker import linux_browser
+from app.tracker import linux_browser, linux_gnome, linux_niri, linux_sway
 from app.tracker.browser_automation import BrowserMetadata
 from app.tracker.capture_contract import LINUX_SESSION_LOCKED, Snapshot, utc_now_iso
 from app.tracker.linux_browser import AssociationCache, OsWindow
@@ -36,7 +36,8 @@ HYPRCTL_TIMEOUT_SECONDS = 1.0
 LOCK_PROBE_TIMEOUT_SECONDS = 1.0
 _X11_MAX_PROPERTY_WORDS = 1024
 
-CaptureSource = Literal["hyprland", "x11-ewmh"]
+CaptureSource = Literal["hyprland", "x11-ewmh", "sway", "niri", "gnome-extension"]
+Bounds = tuple[int | None, int | None, int | None, int | None]
 # A bridge title/family/PID proof is corroboration, not an HWND-local document
 # read, so it keeps the same reduced confidence as the Windows bridge path.
 _BRIDGE_PROOF_CONFIDENCE = 0.8
@@ -54,8 +55,8 @@ class LinuxWindow:
     # Compositor-native window identity (Hyprland address, X11 XID). Stable
     # for the window's lifetime; the browser association learns it.
     window_id: str | None = None
-    # (left, top, width, height) when the compositor reports it.
-    bounds: tuple[int, int, int, int] | None = None
+    # (left, top, width, height); Wayland reports size but not global position.
+    bounds: Bounds | None = None
 
 
 # Desktop-file style window classes of the browsers this repository names
@@ -101,7 +102,10 @@ def session_kind(env: Mapping[str, str] | None = None) -> SessionKind:
     return "unknown"
 
 
-def select_backend(env: Mapping[str, str] | None = None) -> Literal["hyprland", "x11", "unavailable"]:
+Backend = Literal["hyprland", "sway", "niri", "gnome", "x11", "unavailable"]
+
+
+def select_backend(env: Mapping[str, str] | None = None) -> Backend:
     """Which capture backend this session supports, from its environment."""
     values = os.environ if env is None else env
     # The Hyprland signature is direct evidence, stronger than the session
@@ -110,8 +114,14 @@ def select_backend(env: Mapping[str, str] | None = None) -> Literal["hyprland", 
         return "hyprland"
     kind = session_kind(values)
     if kind == "wayland":
-        # Any other Wayland compositor must report unavailable rather than
-        # fall back to XWayland.
+        # Each Wayland compositor exposes its own interface. Never fall back
+        # to XWayland: it cannot see native Wayland windows.
+        if values.get("SWAYSOCK"):
+            return "sway"
+        if values.get("NIRI_SOCKET"):
+            return "niri"
+        if "gnome" in (values.get("XDG_CURRENT_DESKTOP") or "").casefold():
+            return "gnome"
         return "unavailable"
     if kind == "x11" and values.get("DISPLAY"):
         return "x11"
@@ -465,6 +475,7 @@ def _os_window_from_hyprland(payload: object) -> OsWindow | None:
         height=bounds[3] if bounds else None,
         left=bounds[0] if bounds else None,
         top=bounds[1] if bounds else None,
+        app_name=_clean_text(payload.get("class")) or _clean_text(payload.get("initialClass")),
     )
 
 
@@ -525,6 +536,7 @@ def list_x11_windows(
                     window_id=f"0x{window_id:x}",
                     title=parse_x11_text(display.text(window_id, "_NET_WM_NAME")),
                     pid=owner,
+                    app_name=parse_wm_class(display.text(window_id, "WM_CLASS")),
                 )
             )
         return windows
@@ -533,11 +545,32 @@ def list_x11_windows(
             display.close()
 
 
-def _windows_for_pid(pid: int, backend: str) -> list[OsWindow] | None:
+def _from_os_window(window: OsWindow, source: CaptureSource) -> LinuxWindow:
+    bounds: Bounds | None = None
+    if any(value is not None for value in (window.left, window.top, window.width, window.height)):
+        bounds = (window.left, window.top, window.width, window.height)
+    return LinuxWindow(
+        app_name=window.app_name or "Unavailable",
+        window_title=window.title,
+        pid=window.pid,
+        source=source,
+        window_id=window.window_id,
+        bounds=bounds,
+    )
+
+
+def _windows_for_pid(pid: int, backend: Backend) -> list[OsWindow] | None:
     if backend == "hyprland":
         return list_hyprland_windows(pid=pid)
     if backend == "x11":
         return list_x11_windows(pid=pid)
+    if backend == "sway":
+        return linux_sway.list_windows(pid=pid)
+    if backend == "niri":
+        return linux_niri.list_windows(pid=pid)
+    if backend == "gnome":
+        _focused, windows, _error = linux_gnome.read_gnome_state()
+        return [window for window in windows if window.pid == pid]
     return None
 
 
@@ -556,12 +589,22 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
         window, error = read_hyprland_window()
     elif backend == "x11":
         window, error = read_x11_window()
+    elif backend == "sway":
+        focused, error = linux_sway.read_focused_window()
+        window = _from_os_window(focused, "sway") if focused is not None else None
+    elif backend == "niri":
+        focused, error = linux_niri.read_focused_window()
+        window = _from_os_window(focused, "niri") if focused is not None else None
+    elif backend == "gnome":
+        focused, _windows, error = linux_gnome.read_gnome_state()
+        window = _from_os_window(focused, "gnome-extension") if focused is not None else None
     else:
         kind = session_kind()
         if kind == "wayland":
             message = (
-                "Wayland session detected, but active-window capture is only "
-                "implemented for Hyprland."
+                "Wayland session detected, but no supported window integration is "
+                "available. Supported: Hyprland, Sway, niri, GNOME with the Drifty "
+                "extension."
             )
         elif kind == "x11":
             message = "An X11 session was detected, but its display is unavailable."

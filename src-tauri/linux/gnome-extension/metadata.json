@@ -1,0 +1,8 @@
+{
+  "uuid": "drifty-window@drifty.so",
+  "name": "Drifty Window Reporter",
+  "description": "Reports the focused window to the local Drifty tracker. No network access.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://drifty.so",
+  "version": 1
+}
