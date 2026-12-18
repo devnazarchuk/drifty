@@ -12,13 +12,19 @@ const source = readFileSync(resolve(directory, 'background.js'), 'utf8');
 const PAGE_TAB = {
   id: 17,
   windowId: 3,
+  active: true,
   url: 'https://www.example.com/watch?v=abc123def45',
   title: 'Example Docs',
 };
 
-async function harness({ browserName = 'Firefox', tabs = [PAGE_TAB] } = {}) {
+async function harness({
+  browserName = 'Firefox',
+  tabs = [PAGE_TAB],
+  incognito = false,
+  focused = true,
+} = {}) {
   const posted = [];
-  const calls = { query: [], get: [], update: [], remove: [], connectNative: [] };
+  const calls = { getLastFocused: [], query: [], get: [], update: [], remove: [], connectNative: [] };
   const nativeListeners = [];
   const port = {
     postMessage(message) {
@@ -50,10 +56,20 @@ async function harness({ browserName = 'Firefox', tabs = [PAGE_TAB] } = {}) {
       remove(id, callback) { calls.remove.push(id); callback?.(); },
       onActivated: { addListener() {} },
       onUpdated: { addListener() {} },
+      onRemoved: { addListener() {} },
     },
     windows: {
       WINDOW_ID_NONE: -1,
+      getLastFocused(info, callback) {
+        calls.getLastFocused.push(info);
+        callback({
+          id: 3, focused, incognito, state: 'normal',
+          left: 10, top: 20, width: 1200, height: 800, tabs,
+        });
+      },
       onFocusChanged: { addListener() {} },
+      onBoundsChanged: { addListener() {} },
+      onRemoved: { addListener() {} },
     },
   };
   const context = vm.createContext({
@@ -86,12 +102,19 @@ test('publishes the exact active-tab shape the host deserialises', async () => {
   assert.equal(posted.length, 1);
   const message = posted[0];
   assert.deepEqual(Object.keys(message).sort(), [
-    'browserFamily', 'observedAt', 'sequence', 'tab', 'type', 'version',
+    'browserFamily', 'observedAt', 'product', 'sequence', 'session', 'tab', 'type',
+    'version', 'window',
   ]);
   assert.equal(message.version, 1);
   assert.equal(message.type, 'active-tab');
   assert.equal(message.browserFamily, 'firefox');
+  assert.equal(message.product, 'firefox');
   assert.match(message.observedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d\d\dZ$/);
+  assert.match(message.session, /\S/);
+  assert.deepEqual(message.window, {
+    id: 3, focused: true, incognito: false, state: 'normal',
+    left: 10, top: 20, width: 1200, height: 800,
+  });
   assert.deepEqual(message.tab, {
     id: 17,
     windowId: 3,
@@ -101,9 +124,27 @@ test('publishes the exact active-tab shape the host deserialises', async () => {
   });
 });
 
+test('a private window publishes a flag and no page at all', async () => {
+  const { context, posted } = await harness({ incognito: true });
+  await context.publish();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].type, 'private-window');
+  assert.equal(posted[0].window.incognito, true);
+  assert.equal(posted[0].tab, undefined);
+  const serialized = JSON.stringify(posted[0]);
+  assert.ok(!serialized.includes(PAGE_TAB.url));
+  assert.ok(!serialized.includes(PAGE_TAB.title));
+});
+
+test('a background browser window is reported as not focused', async () => {
+  const { context, posted } = await harness({ focused: false });
+  await context.publish();
+  assert.equal(posted[0].window.focused, false);
+});
+
 test('a non-http tab clears the snapshot instead of guessing a site', async () => {
   const { context, posted } = await harness({
-    tabs: [{ id: 18, windowId: 3, url: 'file:///etc/passwd', title: 'local' }],
+    tabs: [{ id: 18, windowId: 3, active: true, url: 'file:///etc/passwd', title: 'local' }],
   });
   await context.publish();
   assert.equal(posted[0].type, 'active-tab-cleared');

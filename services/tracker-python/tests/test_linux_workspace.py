@@ -12,8 +12,10 @@ if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
 from app.tracker import linux_workspace, platform_workspace
+from app.tracker.browser_automation import BrowserMetadata
 from app.tracker.capture_contract import LINUX_SESSION_LOCKED
-from app.tracker.linux_browser_proof import BrowserProof
+from app.tracker.linux_browser import BrowserAssociation
+from app.tracker.linux_identity import LinuxAppIdentity
 from app.tracker.linux_workspace import (
     LinuxWindow,
     browser_display_name,
@@ -245,13 +247,27 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.browser_automation_status, "unavailable")
         self.assertIsNotNone(snapshot.browser_automation_error)
 
-    def test_a_proven_browser_tab_fills_the_shared_site_fields(self) -> None:
-        proof = BrowserProof("Firefox", "example.com", "Docs", "https://www.example.com/docs")
+    @staticmethod
+    def _identity() -> LinuxAppIdentity:
+        return LinuxAppIdentity(app_name="Firefox", bundle_id="org.mozilla.firefox")
+
+    def test_an_associated_browser_tab_fills_the_shared_site_fields(self) -> None:
+        metadata = BrowserMetadata(
+            browser_name="Firefox",
+            site_domain="example.com",
+            site_title="Docs",
+            site_url="https://www.example.com/docs",
+            match_state="linux-bridge-window",
+            browser_automation_status="granted",
+        )
         snapshot = build_snapshot(
-            LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland"),
+            LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland", "0x1"),
             "2026-12-17T10:00:00+00:00",
             None,
-            proof,
+            metadata,
+            self._identity(),
+            None,
+            0.8,
         )
         self.assertEqual(snapshot.browser_name, "Firefox")
         self.assertEqual(snapshot.site_domain, "example.com")
@@ -261,24 +277,63 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.browser_automation_status, "granted")
         self.assertEqual(snapshot.capture_confidence, 0.8)
 
-    def test_a_proof_cannot_label_a_non_browser_window(self) -> None:
-        proof = BrowserProof("Firefox", "example.com", "Docs", "https://example.com")
-        snapshot = build_snapshot(LinuxWindow("kitty", "shell", 1, "hyprland"), None, None, proof)
+    def test_browser_metadata_cannot_label_a_non_browser_window(self) -> None:
+        metadata = BrowserMetadata(
+            browser_name="Firefox", site_url="https://example.com",
+            browser_automation_status="granted",
+        )
+        snapshot = build_snapshot(
+            LinuxWindow("kitty", "shell", 1, "hyprland"), None, None, metadata,
+        )
         self.assertIsNone(snapshot.site_url)
         self.assertEqual(snapshot.browser_automation_status, "not_applicable")
 
-    def test_current_snapshot_looks_for_a_proof_only_in_browsers(self) -> None:
-        window = LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland")
-        proof = BrowserProof("Firefox", "example.com", "Docs", "https://example.com")
+    def test_a_private_association_is_recorded_as_private(self) -> None:
+        metadata = BrowserMetadata(
+            browser_name="Firefox", private_window=True, browser_automation_status="granted",
+        )
+        snapshot = build_snapshot(
+            LinuxWindow("firefox", "Private Browsing", 1235, "hyprland", "0x1"),
+            None, None, metadata, self._identity(), True, 0.8,
+        )
+        self.assertTrue(snapshot.private_window)
+        self.assertIsNone(snapshot.site_url)
+
+    def test_current_snapshot_associates_only_browser_windows(self) -> None:
+        window = LinuxWindow("firefox", "Docs — Mozilla Firefox", 1235, "hyprland", "0x1")
+        metadata = BrowserMetadata(
+            browser_name="Firefox", site_url="https://example.com",
+            browser_automation_status="granted",
+        )
+        association = BrowserAssociation(metadata=metadata, private=False, confidence=0.8)
         with (
             patch.object(linux_workspace, "read_session_locked", return_value=False),
             patch.object(linux_workspace, "select_backend", return_value="hyprland"),
             patch.object(linux_workspace, "read_hyprland_window", return_value=(window, None)),
-            patch.object(linux_workspace, "read_browser_proof", return_value=proof) as reader,
+            patch.object(linux_workspace, "resolve_app_identity", return_value=self._identity()),
+            patch.object(
+                linux_workspace.linux_browser, "load_bridge_snapshots", return_value={1235: object()}
+            ),
+            patch.object(
+                linux_workspace.linux_browser, "associate_browser", return_value=association
+            ) as associate,
         ):
             snapshot = linux_workspace.current_snapshot()
-        reader.assert_called_once_with("firefox", "Docs — Mozilla Firefox", 1235)
+        self.assertEqual(associate.call_args.kwargs["window_class"], "firefox")
+        self.assertEqual(associate.call_args.kwargs["window_id"], "0x1")
         self.assertEqual(snapshot.site_url, "https://example.com")
+
+    def test_current_snapshot_skips_the_bridge_for_non_browsers(self) -> None:
+        window = LinuxWindow("kitty", "shell", 1235, "hyprland", "0x1")
+        with (
+            patch.object(linux_workspace, "read_session_locked", return_value=False),
+            patch.object(linux_workspace, "select_backend", return_value="hyprland"),
+            patch.object(linux_workspace, "read_hyprland_window", return_value=(window, None)),
+            patch.object(linux_workspace, "resolve_app_identity", return_value=self._identity()),
+            patch.object(linux_workspace.linux_browser, "load_bridge_snapshots") as load,
+        ):
+            linux_workspace.current_snapshot()
+        load.assert_not_called()
 
 
 class BrowserNameTests(unittest.TestCase):

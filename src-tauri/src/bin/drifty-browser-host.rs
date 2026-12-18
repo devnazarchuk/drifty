@@ -9,6 +9,9 @@ use std::{
 };
 use url::Url;
 
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
 const PROTOCOL_VERSION: u8 = 1;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
@@ -23,6 +26,27 @@ enum IncomingMessage {
         #[serde(rename = "browserFamily")]
         browser_family: BrowserFamily,
         tab: ActiveTab,
+        #[serde(default)]
+        window: Option<BrowserWindow>,
+        #[serde(default)]
+        product: Option<String>,
+        #[serde(default)]
+        session: Option<String>,
+    },
+    /// A private/incognito window. It carries no URL or title by construction:
+    /// the extension must never send private page data.
+    PrivateWindow {
+        version: u8,
+        sequence: u64,
+        #[serde(rename = "observedAt")]
+        observed_at: String,
+        #[serde(rename = "browserFamily")]
+        browser_family: BrowserFamily,
+        window: BrowserWindow,
+        #[serde(default)]
+        product: Option<String>,
+        #[serde(default)]
+        session: Option<String>,
     },
     ActiveTabCleared {
         version: u8,
@@ -57,6 +81,29 @@ struct ActiveTab {
     title: String,
 }
 
+/// The browser window behind a tab, as the extension sees it. The tracker
+/// correlates these bounds with the compositor's focused window; they are
+/// evidence, never an OS window handle.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserWindow {
+    id: u64,
+    #[serde(default)]
+    focused: bool,
+    #[serde(default)]
+    incognito: bool,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    left: Option<i64>,
+    #[serde(default)]
+    top: Option<i64>,
+    #[serde(default)]
+    width: Option<i64>,
+    #[serde(default)]
+    height: Option<i64>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredSnapshot<'a> {
@@ -65,7 +112,19 @@ struct StoredSnapshot<'a> {
     observed_at: &'a str,
     received_at_epoch_ms: u128,
     browser_family: BrowserFamily,
-    tab: &'a ActiveTab,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    product: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser_start_time: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<&'a BrowserWindow>,
+    tab: Option<&'a ActiveTab>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,6 +159,7 @@ struct StoredCommandResult<'a> {
 }
 
 struct BridgePaths {
+    directory: PathBuf,
     snapshot: PathBuf,
     pending_command: PathBuf,
     command_result: PathBuf,
@@ -142,6 +202,15 @@ fn default_bridge_directory() -> io::Result<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
+        // Snapshots are per-session runtime state: the runtime directory is
+        // already 0700 and is cleared at logout. Fall back to the XDG state
+        // directory only when no absolute runtime directory exists.
+        if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") {
+            let path = PathBuf::from(runtime);
+            if path.is_absolute() {
+                return Ok(path.join("drifty").join("browser-bridge"));
+            }
+        }
         Ok(xdg_base_home(
             env::var_os("XDG_STATE_HOME").as_deref(),
             env::var_os("HOME").as_deref(),
@@ -159,6 +228,112 @@ fn default_bridge_directory() -> io::Result<PathBuf> {
     }
 }
 
+/// The browser process that launched this native host, resolved from kernel
+/// ancestry. None means "unknown": the snapshot then cannot be associated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BrowserProcess {
+    pid: u32,
+    start_time: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn proc_stat(pid: u32) -> Option<(u32, u64)> {
+    // /proc/<pid>/stat: the command name is parenthesized and may contain
+    // spaces, so parse only after the last ')'.
+    let raw = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let tail = raw.rsplit_once(')')?.1;
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    let parent = fields.get(1)?.parse().ok()?;
+    let start_time = fields.get(19)?.parse().ok()?;
+    Some((parent, start_time))
+}
+
+#[cfg(target_os = "linux")]
+fn proc_exe_name(pid: u32) -> Option<String> {
+    let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    Some(exe.file_name()?.to_string_lossy().to_ascii_lowercase())
+}
+
+#[cfg(target_os = "linux")]
+fn proc_is_helper(pid: u32) -> bool {
+    let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    raw.split(|byte| *byte == 0)
+        .any(|argument| argument.starts_with(b"--type="))
+}
+
+#[cfg(target_os = "linux")]
+fn is_browser_executable(name: &str) -> bool {
+    matches!(
+        name,
+        "chrome"
+            | "chromium"
+            | "chromium-browser"
+            | "brave"
+            | "brave-browser"
+            | "microsoft-edge"
+            | "msedge"
+            | "vivaldi-bin"
+            | "opera"
+            | "whale"
+            | "firefox"
+            | "firefox-bin"
+            | "zen"
+            | "zen-bin"
+            | "librewolf"
+            | "floorp"
+            | "waterfox"
+            | "epiphany"
+            | "falkon"
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn browser_process() -> Option<BrowserProcess> {
+    let mut pid = std::os::unix::process::parent_id();
+    for _ in 0..16 {
+        let (parent, start_time) = proc_stat(pid)?;
+        let executable = proc_exe_name(pid).unwrap_or_default();
+        // A browser also starts helper processes (zygote, renderer). Only the
+        // main process, which has no --type argument, owns the windows.
+        if is_browser_executable(&executable) && !proc_is_helper(pid) {
+            return Some(BrowserProcess { pid, start_time });
+        }
+        if parent <= 1 {
+            break;
+        }
+        pid = parent;
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn browser_process() -> Option<BrowserProcess> {
+    None
+}
+
+impl BridgePaths {
+    /// One snapshot per browser process on Linux; the legacy global file on
+    /// Windows stays where the shipped reader expects it. An unresolved
+    /// browser gets a file no consumer will associate.
+    fn snapshot_for(&self, browser: Option<BrowserProcess>) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            let name = match browser {
+                Some(browser) => format!("{}.json", browser.pid),
+                None => format!("unknown-{}.json", std::process::id()),
+            };
+            return self.directory.join(name);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = browser;
+            self.snapshot.clone()
+        }
+    }
+}
+
 fn bridge_paths() -> io::Result<BridgePaths> {
     let directory = if let Some(value) = env::var_os("DRIFTY_BROWSER_BRIDGE_DIR") {
         PathBuf::from(value)
@@ -169,6 +344,7 @@ fn bridge_paths() -> io::Result<BridgePaths> {
         snapshot: directory.join("active-tab.json"),
         pending_command: directory.join("pending-command.json"),
         command_result: directory.join("command-result.json"),
+        directory,
     })
 }
 
@@ -191,13 +367,59 @@ fn validate_tab(tab: &ActiveTab) -> Result<(), String> {
     }
 }
 
+/// Create the directory 0700 and refuse to use one that another user owns or
+/// that is group/world accessible. Other users must not read browser URLs.
+#[cfg(unix)]
+fn ensure_private_directory(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path)?;
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    // SAFETY: geteuid is a pure read of the process credential.
+    let effective_uid = unsafe { libc::geteuid() };
+    if !metadata.is_dir() || metadata.uid() != effective_uid || metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "browser bridge directory is not private to this user",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_directory(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)
+}
+
 fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    write_json_atomic_with(path, value, false)
+}
+
+/// Browser snapshots carry URLs: their directory must be private to the user.
+fn write_private_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    write_json_atomic_with(path, value, true)
+}
+
+fn write_json_atomic_with(path: &Path, value: &impl Serialize, private: bool) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "snapshot path has no parent")
     })?;
-    fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(".active-tab-{}.tmp", std::process::id()));
-    let mut file = File::create(&temporary)?;
+    if private {
+        ensure_private_directory(parent)?;
+    } else {
+        fs::create_dir_all(parent)?;
+    }
+    let target_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = parent.join(format!(".{}-{}.tmp", target_name, std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
+    #[cfg(unix)]
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
     serde_json::to_writer(&mut file, value)?;
     file.write_all(b"\n")?;
     file.sync_all()?;
@@ -294,10 +516,44 @@ fn read_pending_command(path: &Path) -> io::Result<Option<PendingCommand>> {
     Ok(Some(command))
 }
 
-fn handle_message(paths: &BridgePaths, raw: &[u8], last_sequence: &mut u64) -> Ack {
+fn validate_window(window: &BrowserWindow) -> Result<(), String> {
+    if window.state.as_ref().is_some_and(|state| state.len() > 32) {
+        return Err("invalid browser window state".into());
+    }
+    if window.width.is_some_and(|value| !(0..=100_000).contains(&value))
+        || window.height.is_some_and(|value| !(0..=100_000).contains(&value))
+    {
+        return Err("invalid browser window size".into());
+    }
+    if [window.left, window.top]
+        .into_iter()
+        .flatten()
+        .any(|value| value.unsigned_abs() > 1_000_000)
+    {
+        return Err("invalid browser window position".into());
+    }
+    Ok(())
+}
+
+fn validate_optional_text(value: Option<&str>, maximum: usize, what: &str) -> Result<(), String> {
+    if value.is_some_and(|text| {
+        text.len() > maximum || text.chars().any(|character| character.is_control())
+    }) {
+        return Err(format!("invalid {what}"));
+    }
+    Ok(())
+}
+
+fn handle_message(
+    paths: &BridgePaths,
+    raw: &[u8],
+    last_sequence: &mut u64,
+    browser: Option<BrowserProcess>,
+) -> Ack {
     let parsed = serde_json::from_slice::<IncomingMessage>(raw);
     let sequence = match &parsed {
         Ok(IncomingMessage::ActiveTab { sequence, .. })
+        | Ok(IncomingMessage::PrivateWindow { sequence, .. })
         | Ok(IncomingMessage::ActiveTabCleared { sequence, .. }) => *sequence,
         Ok(IncomingMessage::CommandResult { .. }) => 0,
         Err(_) => 0,
@@ -309,6 +565,9 @@ fn handle_message(paths: &BridgePaths, raw: &[u8], last_sequence: &mut u64) -> A
             observed_at,
             browser_family,
             tab,
+            window,
+            product,
+            session,
         }) => {
             if version != PROTOCOL_VERSION {
                 Err("unsupported protocol version".into())
@@ -316,22 +575,82 @@ fn handle_message(paths: &BridgePaths, raw: &[u8], last_sequence: &mut u64) -> A
                 Err("stale sequence".into())
             } else if observed_at.len() > 64 {
                 Err("invalid observation timestamp".into())
+            } else if window.as_ref().is_some_and(|window| !window.focused) {
+                // A background window must not overwrite the focused one's
+                // snapshot. The focused window publishes on every focus change.
+                Ok(())
             } else {
-                validate_tab(&tab).and_then(|()| {
-                    let received_at_epoch_ms = current_epoch_ms()?;
-                    write_json_atomic(
-                        &paths.snapshot,
-                        &StoredSnapshot {
-                            version,
-                            sequence,
-                            observed_at: &observed_at,
-                            received_at_epoch_ms,
-                            browser_family,
-                            tab: &tab,
-                        },
-                    )
-                    .map_err(|error| error.to_string())
-                })
+                validate_tab(&tab)
+                    .and_then(|()| window.as_ref().map(validate_window).unwrap_or(Ok(())))
+                    .and_then(|()| validate_optional_text(product.as_deref(), 64, "browser product"))
+                    .and_then(|()| validate_optional_text(session.as_deref(), 64, "extension session"))
+                    .and_then(|()| {
+                        let received_at_epoch_ms = current_epoch_ms()?;
+                        write_private_json_atomic(
+                            &paths.snapshot_for(browser),
+                            &StoredSnapshot {
+                                version,
+                                sequence,
+                                observed_at: &observed_at,
+                                received_at_epoch_ms,
+                                browser_family,
+                                session: session.as_deref(),
+                                product: product.as_deref(),
+                                browser_pid: browser.map(|process| process.pid),
+                                browser_start_time: browser.map(|process| process.start_time),
+                                window: window.as_ref(),
+                                tab: Some(&tab),
+                                private: None,
+                            },
+                        )
+                        .map_err(|error| error.to_string())
+                    })
+            }
+        }
+        Ok(IncomingMessage::PrivateWindow {
+            version,
+            sequence,
+            observed_at,
+            browser_family,
+            window,
+            product,
+            session,
+        }) => {
+            if version != PROTOCOL_VERSION {
+                Err("unsupported protocol version".into())
+            } else if sequence <= *last_sequence {
+                Err("stale sequence".into())
+            } else if observed_at.len() > 64 {
+                Err("invalid observation timestamp".into())
+            } else if !window.incognito {
+                Err("private window message is not private".into())
+            } else if !window.focused {
+                Ok(())
+            } else {
+                validate_window(&window)
+                    .and_then(|()| validate_optional_text(product.as_deref(), 64, "browser product"))
+                    .and_then(|()| validate_optional_text(session.as_deref(), 64, "extension session"))
+                    .and_then(|()| {
+                        let received_at_epoch_ms = current_epoch_ms()?;
+                        write_private_json_atomic(
+                            &paths.snapshot_for(browser),
+                            &StoredSnapshot {
+                                version,
+                                sequence,
+                                observed_at: &observed_at,
+                                received_at_epoch_ms,
+                                browser_family,
+                                session: session.as_deref(),
+                                product: product.as_deref(),
+                                browser_pid: browser.map(|process| process.pid),
+                                browser_start_time: browser.map(|process| process.start_time),
+                                window: Some(&window),
+                                tab: None,
+                                private: Some(true),
+                            },
+                        )
+                        .map_err(|error| error.to_string())
+                    })
             }
         }
         Ok(IncomingMessage::ActiveTabCleared {
@@ -347,7 +666,7 @@ fn handle_message(paths: &BridgePaths, raw: &[u8], last_sequence: &mut u64) -> A
             } else if observed_at.len() > 64 || reason.len() > 64 {
                 Err("invalid clear metadata bounds".into())
             } else {
-                clear_snapshot(&paths.snapshot).map_err(|error| error.to_string())
+                clear_snapshot(&paths.snapshot_for(browser)).map_err(|error| error.to_string())
             }
         }
         Ok(IncomingMessage::CommandResult {
@@ -439,12 +758,13 @@ fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Result<()
 
 fn run() -> io::Result<()> {
     let paths = bridge_paths()?;
+    let browser = browser_process();
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut last_sequence = 0;
     let mut last_dispatched_request_id: Option<String> = None;
     while let Some(payload) = read_frame(&mut input)? {
-        let ack = handle_message(&paths, &payload, &mut last_sequence);
+        let ack = handle_message(&paths, &payload, &mut last_sequence, browser);
         write_frame(&mut output, &ack)?;
         match read_pending_command(&paths.pending_command) {
             Ok(Some(command))
@@ -457,7 +777,7 @@ fn run() -> io::Result<()> {
             Err(error) => eprintln!("Ignoring invalid pending browser command: {error}"),
         }
     }
-    clear_snapshot(&paths.snapshot)
+    clear_snapshot(&paths.snapshot_for(browser))
 }
 
 /// Linux native messaging registration. The host knows its own absolute path,
@@ -484,10 +804,17 @@ mod linux_manifests {
         Chrome,
         Chromium,
         Brave,
+        Edge,
+        Vivaldi,
+        Opera,
+        Whale,
     }
 
     impl Browser {
-        const ALL: [Self; 4] = [Self::Firefox, Self::Chrome, Self::Chromium, Self::Brave];
+        const ALL: [Self; 8] = [
+            Self::Firefox, Self::Chrome, Self::Chromium, Self::Brave,
+            Self::Edge, Self::Vivaldi, Self::Opera, Self::Whale,
+        ];
 
         /// Per-user manifest location below the browser's config root. Firefox
         /// and its forks (including Zen) share one root at `~/.mozilla`.
@@ -497,6 +824,10 @@ mod linux_manifests {
                 Self::Chrome => "google-chrome/NativeMessagingHosts",
                 Self::Chromium => "chromium/NativeMessagingHosts",
                 Self::Brave => "BraveSoftware/Brave-Browser/NativeMessagingHosts",
+                Self::Edge => "microsoft-edge/NativeMessagingHosts",
+                Self::Vivaldi => "vivaldi/NativeMessagingHosts",
+                Self::Opera => "opera/NativeMessagingHosts",
+                Self::Whale => "naver-whale/NativeMessagingHosts",
             }
         }
     }
@@ -518,9 +849,13 @@ mod linux_manifests {
     fn manifest(host: &std::path::Path, browser: Browser) -> Manifest<'_> {
         let (allowed_extensions, allowed_origins) = match browser {
             Browser::Firefox => (Some([FIREFOX_EXTENSION_ID]), None),
-            Browser::Chrome | Browser::Chromium | Browser::Brave => {
-                (None, Some([CHROME_EXTENSION_ORIGIN]))
-            }
+            Browser::Chrome
+            | Browser::Chromium
+            | Browser::Brave
+            | Browser::Edge
+            | Browser::Vivaldi
+            | Browser::Opera
+            | Browser::Whale => (None, Some([CHROME_EXTENSION_ORIGIN])),
         };
         Manifest {
             name: HOST_NAME,
@@ -547,9 +882,13 @@ mod linux_manifests {
         // directory. Chromium products follow XDG instead.
         let root = match browser {
             Browser::Firefox => xdg_base_home(None, home, ".mozilla")?,
-            Browser::Chrome | Browser::Chromium | Browser::Brave => {
-                xdg_base_home(xdg_config_home, home, ".config")?
-            }
+            Browser::Chrome
+            | Browser::Chromium
+            | Browser::Brave
+            | Browser::Edge
+            | Browser::Vivaldi
+            | Browser::Opera
+            | Browser::Whale => xdg_base_home(xdg_config_home, home, ".config")?,
         };
         Ok(manifest_path_in(&root, browser))
     }
@@ -649,7 +988,10 @@ mod linux_manifests {
 
         #[test]
         fn chrome_manifests_use_the_chrome_origin() {
-            for browser in [Browser::Chrome, Browser::Chromium, Browser::Brave] {
+            for browser in [
+                Browser::Chrome, Browser::Chromium, Browser::Brave,
+                Browser::Edge, Browser::Vivaldi, Browser::Opera, Browser::Whale,
+            ] {
                 let value =
                     serde_json::to_value(manifest(Path::new("/opt/drifty-browser-host"), browser))
                         .expect("serialize");
@@ -725,11 +1067,29 @@ mod tests {
     use super::*;
 
     fn test_paths(directory: &Path) -> BridgePaths {
-        BridgePaths {
-            snapshot: directory.join("active-tab.json"),
-            pending_command: directory.join("pending-command.json"),
-            command_result: directory.join("command-result.json"),
+        // The host owns its bridge directory and creates it 0700; a bare
+        // tempdir is 0755 and must be refused by the privacy check.
+        let bridge = directory.join("bridge");
+        fs::create_dir_all(&bridge).expect("bridge dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700)).expect("mode");
         }
+        BridgePaths {
+            directory: bridge.clone(),
+            snapshot: bridge.join("active-tab.json"),
+            pending_command: bridge.join("pending-command.json"),
+            command_result: bridge.join("command-result.json"),
+        }
+    }
+
+    fn browser_fixture() -> Option<BrowserProcess> {
+        Some(BrowserProcess { pid: 4242, start_time: 99 })
+    }
+
+    fn snapshot_path(paths: &BridgePaths) -> PathBuf {
+        paths.snapshot_for(browser_fixture())
     }
 
     #[cfg(unix)]
@@ -794,15 +1154,17 @@ mod tests {
             &paths,
             &active_message(2, "https://www.example.com/docs", "example.com"),
             &mut sequence,
+            browser_fixture(),
         );
         assert!(accepted.ok);
         assert_eq!(sequence, 2);
-        assert!(paths.snapshot.exists());
+        assert!(snapshot_path(&paths).exists());
 
         let replay = handle_message(
             &paths,
             &active_message(2, "https://example.com/changed", "example.com"),
             &mut sequence,
+            browser_fixture(),
         );
         assert!(!replay.ok);
         assert_eq!(sequence, 2);
@@ -817,9 +1179,10 @@ mod tests {
             &paths,
             &active_message(1, "https://example.com/", "attacker.test"),
             &mut sequence,
+            browser_fixture(),
         );
         assert!(!ack.ok);
-        assert!(!paths.snapshot.exists());
+        assert!(!snapshot_path(&paths).exists());
     }
 
     #[test]
@@ -850,6 +1213,7 @@ mod tests {
             }))
             .expect("serialize"),
             &mut sequence,
+            browser_fixture(),
         );
         assert!(ack.ok);
         assert_eq!(sequence, 9);
@@ -860,6 +1224,160 @@ mod tests {
         .expect("parse stored command result");
         assert_eq!(result["requestId"], "request-1");
         assert_eq!(result["ok"], true);
+    }
+
+    fn active_v2_message(
+        sequence: u64,
+        url: &str,
+        domain: &str,
+        focused: bool,
+        incognito: bool,
+    ) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "type": "active-tab",
+            "sequence": sequence,
+            "observedAt": "2026-09-04T10:00:00.000Z",
+            "browserFamily": "firefox",
+            "product": "firefox",
+            "session": "session-1",
+            "window": {
+                "id": 7,
+                "focused": focused,
+                "incognito": incognito,
+                "state": "normal",
+                "left": 10,
+                "top": 20,
+                "width": 1280,
+                "height": 800
+            },
+            "tab": {
+                "id": 17,
+                "windowId": 7,
+                "url": url,
+                "domain": domain,
+                "title": "Example"
+            }
+        }))
+        .expect("serialize")
+    }
+
+    fn private_message(sequence: u64, incognito: bool, focused: bool) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "type": "private-window",
+            "sequence": sequence,
+            "observedAt": "2026-09-04T10:00:00.000Z",
+            "browserFamily": "firefox",
+            "product": "firefox",
+            "session": "session-1",
+            "window": {
+                "id": 8, "focused": focused, "incognito": incognito,
+                "state": "normal", "left": 0, "top": 0, "width": 900, "height": 700
+            }
+        }))
+        .expect("serialize")
+    }
+
+    #[test]
+    fn stores_v2_window_metadata_with_the_browser_process() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let paths = test_paths(directory.path());
+        let mut sequence = 0;
+        let ack = handle_message(
+            &paths,
+            &active_v2_message(1, "https://example.com/", "example.com", true, false),
+            &mut sequence,
+            browser_fixture(),
+        );
+        assert!(ack.ok);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(snapshot_path(&paths)).expect("snapshot"))
+                .expect("json");
+        assert_eq!(stored["window"]["width"], 1280);
+        assert_eq!(stored["window"]["focused"], true);
+        assert_eq!(stored["browserPid"], 4242);
+        assert_eq!(stored["session"], "session-1");
+    }
+
+    #[test]
+    fn a_background_window_does_not_overwrite_the_focused_snapshot() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let paths = test_paths(directory.path());
+        let mut sequence = 0;
+        assert!(handle_message(
+            &paths,
+            &active_v2_message(1, "https://example.com/front", "example.com", true, false),
+            &mut sequence,
+            browser_fixture(),
+        )
+        .ok);
+        assert!(handle_message(
+            &paths,
+            &active_v2_message(2, "https://example.com/background", "example.com", false, false),
+            &mut sequence,
+            browser_fixture(),
+        )
+        .ok);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(snapshot_path(&paths)).expect("snapshot"))
+                .expect("json");
+        assert_eq!(stored["tab"]["url"], "https://example.com/front");
+    }
+
+    #[test]
+    fn a_private_window_stores_a_flag_and_no_page() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let paths = test_paths(directory.path());
+        let mut sequence = 0;
+        let ack = handle_message(
+            &paths,
+            &private_message(1, true, true),
+            &mut sequence,
+            browser_fixture(),
+        );
+        assert!(ack.ok);
+        let raw = fs::read_to_string(snapshot_path(&paths)).expect("snapshot");
+        let stored: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(stored["private"], true);
+        assert!(stored["tab"].is_null());
+        assert!(!raw.contains("https://"));
+    }
+
+    #[test]
+    fn a_private_message_must_be_incognito() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let paths = test_paths(directory.path());
+        let mut sequence = 0;
+        let ack = handle_message(
+            &paths,
+            &private_message(1, false, true),
+            &mut sequence,
+            browser_fixture(),
+        );
+        assert!(!ack.ok);
+        assert!(!snapshot_path(&paths).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_snapshot_directory_and_file_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let paths = test_paths(directory.path());
+        let mut sequence = 0;
+        assert!(handle_message(
+            &paths,
+            &active_message(1, "https://example.com/", "example.com"),
+            &mut sequence,
+            browser_fixture(),
+        )
+        .ok);
+        let file_mode = fs::metadata(snapshot_path(&paths)).expect("file").permissions().mode();
+        let dir_mode = fs::metadata(&paths.directory).expect("dir").permissions().mode();
+        assert_eq!(file_mode & 0o777, 0o600);
+        assert_eq!(dir_mode & 0o777, 0o700);
     }
 
     #[test]

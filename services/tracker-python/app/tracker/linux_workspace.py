@@ -26,8 +26,10 @@ from dataclasses import dataclass
 from typing import Callable, Literal, Mapping
 
 from app.text_safety import replace_lone_surrogates
+from app.tracker import linux_browser
+from app.tracker.browser_automation import BrowserMetadata
 from app.tracker.capture_contract import LINUX_SESSION_LOCKED, Snapshot, utc_now_iso
-from app.tracker.linux_browser_proof import BrowserProof, browser_metadata_from_proof, read_browser_proof
+from app.tracker.linux_browser import AssociationCache, OsWindow
 from app.tracker.linux_identity import LinuxAppIdentity, resolve_app_identity
 
 HYPRCTL_TIMEOUT_SECONDS = 1.0
@@ -38,6 +40,7 @@ CaptureSource = Literal["hyprland", "x11-ewmh"]
 # A bridge title/family/PID proof is corroboration, not an HWND-local document
 # read, so it keeps the same reduced confidence as the Windows bridge path.
 _BRIDGE_PROOF_CONFIDENCE = 0.8
+_BROWSER_CACHE = AssociationCache()
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,8 @@ class LinuxWindow:
     # Compositor-native window identity (Hyprland address, X11 XID). Stable
     # for the window's lifetime; the browser association learns it.
     window_id: str | None = None
+    # (left, top, width, height) when the compositor reports it.
+    bounds: tuple[int, int, int, int] | None = None
 
 
 # Desktop-file style window classes of the browsers this repository names
@@ -148,8 +153,23 @@ def parse_hyprland_activewindow(payload: object) -> LinuxWindow | None:
     address = _clean_text(payload.get("address"))
     return LinuxWindow(
         app_name=app_name, window_title=title, pid=pid, source="hyprland",
-        window_id=address,
+        window_id=address, bounds=_hyprland_bounds(payload),
     )
+
+
+def _hyprland_bounds(payload: dict[str, object]) -> tuple[int, int, int, int] | None:
+    """(left, top, width, height) from Hyprland's at/size arrays."""
+    position = payload.get("at")
+    size = payload.get("size")
+    if (
+        isinstance(position, list)
+        and isinstance(size, list)
+        and len(position) == 2
+        and len(size) == 2
+        and all(isinstance(value, int) and not isinstance(value, bool) for value in (*position, *size))
+    ):
+        return (position[0], position[1], size[0], size[1])
+    return None
 
 
 def read_hyprland_window(
@@ -330,8 +350,10 @@ def build_snapshot(
     window: LinuxWindow | None,
     observed_at: str | None = None,
     capture_error: str | None = None,
-    browser_proof: BrowserProof | None = None,
+    browser_metadata: BrowserMetadata | None = None,
     identity: LinuxAppIdentity | None = None,
+    private_window: bool | None = None,
+    browser_confidence: float = _BRIDGE_PROOF_CONFIDENCE,
 ) -> Snapshot:
     """Assemble the shared Snapshot shape from Linux capture results."""
     observed = observed_at or utc_now_iso()
@@ -350,9 +372,9 @@ def build_snapshot(
     browser = browser_display_name(window.app_name)
     recorded_name = identity.app_name if identity is not None else window.app_name
     recorded_bundle_id = identity.bundle_id if identity is not None else None
-    if browser_proof is not None and browser is None:
-        browser_proof = None
-    if browser_proof is None:
+    if browser_metadata is not None and browser is None:
+        browser_metadata = None
+    if browser_metadata is None:
         return Snapshot(
             observed_at=observed,
             app_name=recorded_name,
@@ -362,9 +384,10 @@ def build_snapshot(
             frontmost_capture_source=window.source,
             browser_name=browser,
             browser_automation_status="unavailable" if browser else "not_applicable",
-            browser_automation_error="Browser page context is not captured on Linux yet." if browser else None,
+            browser_automation_error="Browser page context is not available on Linux yet." if browser else None,
+            private_window=private_window,
         )
-    metadata = browser_metadata_from_proof(browser_proof)
+    metadata = browser_metadata
     return Snapshot(
         observed_at=observed,
         app_name=recorded_name,
@@ -380,8 +403,9 @@ def build_snapshot(
         youtube_playlist_id=metadata.youtube_playlist_id,
         youtube_is_shorts=metadata.youtube_is_shorts,
         site_source="browser-extension",
-        capture_confidence=_BRIDGE_PROOF_CONFIDENCE,
+        capture_confidence=browser_confidence,
         browser_automation_status=metadata.browser_automation_status,
+        private_window=private_window,
     )
 
 
@@ -425,6 +449,98 @@ def read_session_locked(
     return parse_locked_hint(result.stdout)
 
 
+def _os_window_from_hyprland(payload: object) -> OsWindow | None:
+    if not isinstance(payload, dict):
+        return None
+    address = _clean_text(payload.get("address"))
+    pid = payload.get("pid")
+    if not address or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    bounds = _hyprland_bounds(payload)
+    return OsWindow(
+        window_id=address,
+        title=_clean_text(payload.get("title")),
+        pid=pid,
+        width=bounds[2] if bounds else None,
+        height=bounds[3] if bounds else None,
+        left=bounds[0] if bounds else None,
+        top=bounds[1] if bounds else None,
+    )
+
+
+def list_hyprland_windows(
+    pid: int | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> list[OsWindow] | None:
+    """Every Hyprland window, or None when the list cannot be read."""
+    try:
+        result = run(
+            ["hyprctl", "-j", "clients"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=HYPRCTL_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, list):
+        return None
+    windows = [
+        window
+        for item in payload
+        if (window := _os_window_from_hyprland(item)) is not None
+    ]
+    return [window for window in windows if pid is None or window.pid == pid]
+
+
+def list_x11_windows(
+    pid: int | None = None,
+    display: _X11Display | None = None,
+) -> list[OsWindow] | None:
+    """Every X11 client window, or None when the display cannot be read."""
+    owned = display is None
+    if display is None:
+        try:
+            display = _X11Display()
+        except (OSError, AttributeError):
+            return None
+    try:
+        clients = display.cardinals(display.root, "_NET_CLIENT_LIST", 1024)
+        windows: list[OsWindow] = []
+        for window_id in clients:
+            pids = display.cardinals(window_id, "_NET_WM_PID")
+            owner = pids[0] if pids and pids[0] > 0 else None
+            if pid is not None and owner != pid:
+                continue
+            windows.append(
+                OsWindow(
+                    window_id=f"0x{window_id:x}",
+                    title=parse_x11_text(display.text(window_id, "_NET_WM_NAME")),
+                    pid=owner,
+                )
+            )
+        return windows
+    finally:
+        if owned and display is not None:
+            display.close()
+
+
+def _windows_for_pid(pid: int, backend: str) -> list[OsWindow] | None:
+    if backend == "hyprland":
+        return list_hyprland_windows(pid=pid)
+    if backend == "x11":
+        return list_x11_windows(pid=pid)
+    return None
+
+
 def current_snapshot(include_system_transient: bool = True) -> Snapshot:
     """The foreground snapshot for this Linux session.
 
@@ -452,13 +568,35 @@ def current_snapshot(include_system_transient: bool = True) -> Snapshot:
         else:
             message = "No supported Linux display session detected."
         return build_snapshot(None, observed_at, message)
-    proof = None
-    if window is not None and browser_display_name(window.app_name):
-        proof = read_browser_proof(window.app_name, window.window_title, window.pid)
+    association = None
+    browser = browser_display_name(window.app_name) if window is not None else None
+    if window is not None and browser:
+        snapshots = linux_browser.load_bridge_snapshots()
+        if snapshots:
+            association = linux_browser.associate_browser(
+                window_class=window.app_name,
+                window_title=window.window_title,
+                window_pid=window.pid,
+                window_id=window.window_id,
+                window_bounds=window.bounds,
+                browser_name=browser,
+                snapshots=snapshots,
+                windows_for_pid=lambda browser_pid: _windows_for_pid(browser_pid, backend),
+                cache=_BROWSER_CACHE,
+                position_is_global=backend == "x11",
+            )
     identity = (
         resolve_app_identity(window.app_name, window.pid) if window is not None else None
     )
-    return build_snapshot(window, observed_at, error, proof, identity)
+    return build_snapshot(
+        window,
+        observed_at,
+        error,
+        association.metadata if association is not None else None,
+        identity,
+        association.private if association is not None else None,
+        association.confidence if association is not None else _BRIDGE_PROOF_CONFIDENCE,
+    )
 
 
 def _clean_text(value: object) -> str | None:

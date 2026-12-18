@@ -12,6 +12,17 @@ const MAX_TITLE_LENGTH = 512;
 const api = typeof chrome !== 'undefined' ? chrome : browser;
 const PROMISE_API = typeof chrome === 'undefined';
 
+// Identifies this extension process so a restarted service worker's sequence
+// numbers are never mistaken for a replay of the previous epoch.
+const SESSION_ID = (() => {
+  try {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  } catch {
+    // Older engines without crypto.randomUUID fall through.
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+})();
+
 let port = null;
 let sequence = 0;
 let reconnectTimer = null;
@@ -77,16 +88,73 @@ async function browserFamily() {
   return 'chromium';
 }
 
+async function browserProduct(family) {
+  if (family === 'firefox') {
+    try {
+      const info = await invoke(api.runtime.getBrowserInfo.bind(api.runtime));
+      const name = String(info?.name || 'firefox').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      return name.replace(/^-+|-+$/g, '').slice(0, 64) || 'firefox';
+    } catch {
+      return 'firefox';
+    }
+  }
+  const agent = globalThis.navigator?.userAgent || '';
+  if (/\bEdg\//.test(agent)) return 'edge';
+  if (/\bOPR\//.test(agent)) return 'opera';
+  if (/\bVivaldi\//.test(agent)) return 'vivaldi';
+  if (/\bBrave\//.test(agent)) return 'brave';
+  if (/\bChrome\//.test(agent)) return 'chrome';
+  return 'chromium';
+}
+
+// Bounds are corroboration for the tracker's OS-window association, never an
+// OS window handle: a browser window ID is internal to the browser.
+function browserWindow(win) {
+  const numberOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  return {
+    id: win.id,
+    focused: win.focused === true,
+    incognito: win.incognito === true,
+    state: typeof win.state === 'string' ? win.state.slice(0, 32) : null,
+    left: numberOrNull(win.left),
+    top: numberOrNull(win.top),
+    width: numberOrNull(win.width),
+    height: numberOrNull(win.height),
+  };
+}
+
 async function publish() {
   connect();
   if (!port) return;
-  let tabs;
+  let win;
   try {
-    tabs = await invoke(api.tabs.query, { active: true, currentWindow: true });
+    win = await invoke(api.windows.getLastFocused, { populate: true, windowTypes: ['normal'] });
   } catch {
     return;
   }
-  const tab = Array.isArray(tabs) ? tabs[0] : null;
+  if (!win || typeof win.id !== 'number') return;
+  const family = await browserFamily();
+  const product = await browserProduct(family);
+  const window = browserWindow(win);
+  const tab = Array.isArray(win.tabs) ? win.tabs.find((candidate) => candidate.active) : null;
+  const observedAt = new Date().toISOString();
+
+  // Private context is a flag, never a page. No URL or title is read here, so
+  // a private tab cannot leak even if the rest of this function is wrong.
+  if (window.incognito || tab?.incognito === true) {
+    send({
+      version: PROTOCOL_VERSION,
+      type: 'private-window',
+      sequence: ++sequence,
+      observedAt,
+      browserFamily: family,
+      product,
+      session: SESSION_ID,
+      window,
+    });
+    return;
+  }
+
   // The host accepts http(s) tabs only; never send a file, extension or
   // internal page as a site visit.
   if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
@@ -94,7 +162,7 @@ async function publish() {
       version: PROTOCOL_VERSION,
       type: 'active-tab-cleared',
       sequence: ++sequence,
-      observedAt: new Date().toISOString(),
+      observedAt,
       reason: 'no-http-tab',
     });
     return;
@@ -109,8 +177,11 @@ async function publish() {
     version: PROTOCOL_VERSION,
     type: 'active-tab',
     sequence: ++sequence,
-    observedAt: new Date().toISOString(),
-    browserFamily: await browserFamily(),
+    observedAt,
+    browserFamily: family,
+    product,
+    session: SESSION_ID,
+    window,
     tab: {
       id: tab.id,
       windowId: tab.windowId,
@@ -164,5 +235,9 @@ api.tabs.onUpdated.addListener((_tabId, changeInfo) => {
 api.windows.onFocusChanged.addListener((windowId) => {
   if (windowId !== api.windows.WINDOW_ID_NONE) void publish();
 });
+// Not every engine has these events; a missing listener must not break capture.
+api.windows.onBoundsChanged?.addListener(() => { void publish(); });
+api.windows.onRemoved?.addListener(() => { void publish(); });
+api.tabs.onRemoved?.addListener(() => { void publish(); });
 setInterval(() => { void publish(); }, HEARTBEAT_MS);
 void publish();
