@@ -126,8 +126,14 @@ def _make_linux_reader() -> IdleReader | None:
     An X11 session can be read from the XScreenSaver extension. Under Wayland
     the X server is XWayland, whose idle counter does not see input in native
     Wayland windows, so it is skipped there: a stale X counter would report an
-    active person as idle and stop recording their work. Wayland falls back to
-    the desktop's ScreenSaver DBus service, when one is installed.
+    active person as idle and stop recording their work.
+
+    Wayland has no portable "seconds since input" API. This tries the two
+    desktop services that expose one - Mutter's IdleMonitor on GNOME and the
+    ScreenSaver service on KDE and others - and returns None when neither is
+    present. None is reported as idle-detection-unavailable, not as zero idle:
+    pretending the person is active would record an unattended machine, and
+    pretending they are idle would stop recording their work.
     """
     if not sys.platform.startswith("linux"):
         return None
@@ -135,7 +141,12 @@ def _make_linux_reader() -> IdleReader | None:
         x11_reader = _make_x11_idle_reader()
         if x11_reader is not None:
             return x11_reader
-    return _make_screensaver_dbus_reader()
+        return _make_screensaver_dbus_reader()
+    for factory in (_make_mutter_idle_reader, _make_screensaver_dbus_reader):
+        reader = factory()
+        if reader is not None:
+            return reader
+    return None
 
 
 def _make_x11_idle_reader() -> IdleReader | None:
@@ -174,6 +185,47 @@ def _make_x11_idle_reader() -> IdleReader | None:
 
 
 _DBUS_IDLE_SECONDS = re.compile(r"uint32\s+(\d+)")
+_DBUS_MUTTER_IDLE_MS = re.compile(r"uint64\s+(\d+)")
+
+# One introspection per service per process: the answer cannot change without
+# a session restart, and the reader itself is built once.
+_DBUS_CAPABILITIES: dict[tuple[str, str, str], bool] = {}
+
+
+def _dbus_method_available(
+    destination: str,
+    object_path: str,
+    method: str,
+    run=subprocess.run,
+) -> bool:
+    """Whether a session service exports a method; False when it cannot be read."""
+    key = (destination, object_path, method)
+    cached = _DBUS_CAPABILITIES.get(key)
+    if cached is not None:
+        return cached
+    gdbus = shutil.which("gdbus")
+    if gdbus is None:
+        return False
+    try:
+        result = run(
+            [
+                gdbus, "introspect",
+                "--session",
+                "--dest", destination,
+                "--object-path", object_path,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=1.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    available = result.returncode == 0 and method in (result.stdout or "")
+    _DBUS_CAPABILITIES[key] = available
+    return available
 
 
 def parse_screensaver_dbus_idle_seconds(output: str | None) -> float | None:
@@ -184,7 +236,62 @@ def parse_screensaver_dbus_idle_seconds(output: str | None) -> float | None:
     return int(match.group(1)) / 1000.0
 
 
+def parse_mutter_idle_seconds(output: str | None) -> float | None:
+    """Seconds from Mutter IdleMonitor.GetIdletime, which reports milliseconds."""
+    match = _DBUS_MUTTER_IDLE_MS.search(output or "")
+    if match is None:
+        return None
+    return int(match.group(1)) / 1000.0
+
+
+def _gdbus_call(arguments: list[str]) -> str | None:
+    gdbus = shutil.which("gdbus")
+    if gdbus is None:
+        return None
+    try:
+        result = subprocess.run(
+            [gdbus, "call", "--session", *arguments],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=1.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _make_mutter_idle_reader() -> IdleReader | None:
+    """GNOME's IdleMonitor, the only GNOME idle API available to clients."""
+    destination = "org.gnome.Mutter.IdleMonitor"
+    path = "/org/gnome/Mutter/IdleMonitor/Core"
+    if not _dbus_method_available(destination, path, "GetIdletime"):
+        return None
+
+    def read() -> float:
+        seconds = parse_mutter_idle_seconds(
+            _gdbus_call(
+                [
+                    "--dest", destination,
+                    "--object-path", path,
+                    "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime",
+                ]
+            )
+        )
+        return -1.0 if seconds is None else seconds
+
+    return read
+
+
 def _make_screensaver_dbus_reader() -> IdleReader | None:
+    destination = "org.freedesktop.ScreenSaver"
+    path = "/org/freedesktop/ScreenSaver"
+    # Owning the bus name is not evidence: hypridle owns it on Hyprland but
+    # does not implement GetSessionIdleTime.
+    if not _dbus_method_available(destination, path, "GetSessionIdleTime"):
+        return None
     gdbus = shutil.which("gdbus")
     if gdbus is None:
         return None
