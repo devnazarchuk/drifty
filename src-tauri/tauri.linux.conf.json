@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "so.drifty.linux",
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "externalBin": [
+      "binaries/drifty-tracker",
+      "binaries/drifty-browser-host"
+    ],
+    "resources": {
+      "linux/gnome-extension/": "linux/gnome-extension/"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libayatana-appindicator3-1"]
+      },
+      "rpm": {
+        "depends": ["libappindicator-gtk3"]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}

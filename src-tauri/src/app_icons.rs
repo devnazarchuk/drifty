@@ -17,6 +17,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::tracker::{AppIdentity, TrackerError};
 
+mod linux;
 #[cfg(any(target_os = "windows", test))]
 mod png;
 #[cfg(target_os = "windows")]
@@ -174,7 +175,15 @@ fn resolve_native_app_icon_png(app_path: &Path) -> Result<Option<Vec<u8>>, Track
     windows::resolve_windows_app_icon_png(app_path)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+fn resolve_native_app_icon_png(app_path: &Path) -> Result<Option<Vec<u8>>, TrackerError> {
+    // The icon theme already stores raster icons; re-encoding them would need
+    // an image decoder for no benefit. SVG-only apps stay without an icon.
+    let bytes = fs::read(app_path).map_err(|err| TrackerError::CommandFailed(err.to_string()))?;
+    Ok(bytes.starts_with(&PNG_SIGNATURE).then_some(bytes))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn resolve_native_app_icon_png(_app_path: &Path) -> Result<Option<Vec<u8>>, TrackerError> {
     Ok(None)
 }
@@ -235,6 +244,18 @@ fn resolve_application_path(identity: &AppIdentity) -> Result<PathBuf, TrackerEr
         });
 
         if let Some(path) = resolved_from_name {
+            return Ok(path);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Linux rows store a desktop file ID (without .desktop), a Flatpak or
+        // Snap ID, or an executable path. The icon comes from the entry's
+        // Icon= key and the icon theme.
+        if let Some(path) =
+            linux::resolve_icon_path(identity.bundle_id.as_deref(), &identity.app_name)
+        {
             return Ok(path);
         }
     }

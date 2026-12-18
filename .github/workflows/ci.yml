@@ -35,8 +35,12 @@ jobs:
       - run: npm run test:web
 
   python:
-    name: Tracker tests
-    runs-on: macos-latest
+    name: Tracker tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -72,3 +76,35 @@ jobs:
         env:
           RUST_TEST_THREADS: "1"
         run: npm run test:rust
+
+  rust-linux:
+    name: Linux Rust tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf
+      - name: Stub the frontend dist and sidecars
+        run: |
+          mkdir -p apps/desktop/dist src-tauri/binaries
+          printf '<!doctype html><title>ci-stub</title>\n' > apps/desktop/dist/index.html
+          # tauri.linux.conf.json declares these as externalBin; tests never
+          # execute them. Real packages build both before `tauri build`.
+          for name in drifty-tracker drifty-browser-host; do
+            printf '#!/bin/sh\nexit 0\n' > "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
+            chmod +x "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
+          done
+      - name: Browser bridge and host tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --bin drifty-browser-host --bin drifty-browser-proof
+      - name: Linux app icon tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib app_icons
